@@ -31,6 +31,10 @@ module std.game.collision
 //! `shapes[starts[t + 1]]`, from the tile's top-left, mirrored and flipped as the cell
 //! shows its tile. Vega's `assets` pass the tables.
 //!
+//! **A map may wrap round** (`wraps`, the map functions' last argument): its last column is
+//! followed by its first again, as a planet's map is (`std.game.ring`) — a shape past its
+//! right edge meets its first columns' tiles, placed past the edge where they show.
+//!
 //! **A map's own colliders are searched by band** ([hits_banded]): gathered by
 //! [BAND_WIDTH]-pixel column, so a collider tests only those in the columns it reaches. One
 //! band holding all is the plain list.
@@ -150,9 +154,22 @@ impl Collider {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Collider,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool =>
-    self.map_stops(x, y, y, false, cells, width, first_tile, starts, shapes, tile_size)
+    self.map_stops(
+      x,
+      y,
+      y,
+      false,
+      cells,
+      width,
+      first_tile,
+      starts,
+      shapes,
+      tile_size,
+      wraps
+    )
 
   /// [hits_map] for something moved to (`x`, `y`) from (`x`, `from_y`): a one-way tile
   /// collider counts only when the move came down onto it, as in [hits_any_moving].
@@ -166,7 +183,8 @@ impl Collider {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Collider,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool =>
     self.map_stops(
       x,
@@ -178,7 +196,8 @@ impl Collider {
       first_tile,
       starts,
       shapes,
-      tile_size
+      tile_size,
+      wraps
     )
 
   // ── Beneath ──────────────────────────────────────────────────────────────────────────
@@ -264,7 +283,8 @@ impl Collider {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Collider,
-    tile_size: f32
+    tile_size: f32,
+    wraps: bool
   ) -> bool => {
     // Tiles that carry no shapes at all — a map whose collision is its own — meet nothing.
     if starts[starts.len() - 1] == 0 || width <= 0 { return false }
@@ -275,12 +295,13 @@ impl Collider {
       self.shape.height,
       width,
       cells.len() / width,
-      tile_size
+      tile_size,
+      wraps
     )
     let tiles = starts.len() - 1
     for row in first_row..<=last_row {
       for column in first_column..<=last_column {
-        let word = cells[row * width + column]
+        let word = cells[row * width + column %% width]
         let tile = i64(word & TILE_MASK) - i64(first_tile)
         if tile >= 0 && tile < tiles {
           for k: u32 in starts[tile]..<starts[tile + 1] {
@@ -383,7 +404,8 @@ impl Shape {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Shape,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool => {
     if width <= 0 { return false }
     let (first_column, last_column, first_row, last_row) = covered(
@@ -393,12 +415,13 @@ impl Shape {
       self.height,
       width,
       cells.len() / width,
-      tile_size
+      tile_size,
+      wraps
     )
     let tiles = starts.len() - 1
     for row in first_row..<=last_row {
       for column in first_column..<=last_column {
-        let word = cells[row * width + column]
+        let word = cells[row * width + column %% width]
         let tile = i64(word & TILE_MASK) - i64(first_tile)
         if tile >= 0 && tile < tiles {
           for k: u32 in starts[tile]..<starts[tile + 1] {
@@ -424,7 +447,8 @@ impl Shape {
 
 /// The cells, `tile_size` pixels square, a rectangle from (`left`, `top`), `w` × `h`, covers
 /// inside a map `columns` × `rows`: first and last column, first and last row. Empty — a
-/// first past its last — for a rectangle wholly off the map.
+/// first past its last — for a rectangle wholly off the map. A map that `wraps` has every
+/// column: those past its edges are its own again, a column mod its width.
 let covered = pure (
   left: f32,
   top: f32,
@@ -432,10 +456,11 @@ let covered = pure (
   h: f32,
   columns: i64,
   rows: i64,
-  tile_size: f32
+  tile_size: f32,
+  wraps: bool = false
 ) -> (i64, i64, i64, i64) => (
-  (left / tile_size).floor().max(0),
-  (((left + w) / tile_size).ceil() - 1).min(columns - 1),
+  if wraps { (left / tile_size).floor() } else { (left / tile_size).floor().max(0) },
+  if wraps { ((left + w) / tile_size).ceil() - 1 } else { (((left + w) / tile_size).ceil() - 1).min(columns - 1) },
   (top / tile_size).floor().max(0),
   (((top + h) / tile_size).ceil() - 1).min(rows - 1),
 )

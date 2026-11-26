@@ -666,6 +666,32 @@ func TestRun_GameWalkerPlaysItself(t *testing.T) {
 	}
 }
 
+// examples/game/planet.lyra played headless, 300 frames holding right: he walks round the
+// planet, drops down the cave's first shaft and along it — the camera on him and turned so the
+// cave's floor is below him and its roof, under the grass, above.
+func TestRun_GamePlanetPlaysItself(t *testing.T) {
+	t.Parallel()
+	frame := playGame(t, filepath.Join(repoRoot(t), "examples", "game", "planet.lyra"),
+		"--frames", "300", "--hold", "right")
+	red, brown, grass, space := [3]byte{0xE0, 0x30, 0x20}, [3]byte{0x8A, 0x5A, 0x30}, [3]byte{0x38, 0xB0, 0x40}, [3]byte{8, 8, 24}
+	for _, c := range []struct {
+		x, y int
+		want [3]byte
+		what string
+	}{
+		{160, 112, red, "the hero, in the middle"},
+		{160, 130, brown, "the cave's floor, below him"},
+		{160, 100, space, "the cave, above him"},
+		{160, 80, brown, "its roof"},
+		{160, 72, grass, "the grass on it"},
+		{160, 64, space, "the sky over the planet"},
+	} {
+		if got := frame.at(c.x, c.y); got != c.want {
+			t.Errorf("%s: (%d, %d) is %v, want %v", c.what, c.x, c.y, got, c.want)
+		}
+	}
+}
+
 // std.game.screen composes a frame in the Genesis's order: plane B, plane A, the sprites,
 // then the planes' front cells, then the front sprites. A sprite covers a cell behind it; a
 // front cell covers the sprite; a front sprite covers the front cell. A cell's FLIP_X
@@ -1121,6 +1147,131 @@ let main = () -> u8 => {
 					}
 				}
 			})
+		}
+	}
+}
+
+// A planet (std.game.ring): the unrolled map's points round it and back, an entity walking
+// off a wrapping map's right edge coming in at its left — and stopped by a wall there — a
+// camera on the planet following and turning, and a ring plane drawn as four wedges, a colour
+// each, round an empty core.
+func TestRun_GameRingPlanesWrapRoundAPlanet(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(t.TempDir(), "main.lyra")
+	if err := os.WriteFile(src, []byte(`import std.game.screen
+import std.game.planes
+import std.game.sprites
+import std.game.sprites.{ Sprite }
+import std.game.ring.{ Ring }
+import std.game.camera.{ Camera }
+import std.game.collision.{ Shape, Collider }
+import std.game.entity.{ Animation, EntityKind }
+
+const STILL: Animation = Animation { sprite: 0, first: 0, count: 1, total: 1, looping: false }
+const NONE: Collider = Collider { shape: Shape { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, layers: 0, mask: 0 }
+const BODY: Collider = Collider { shape: Shape { x: 0.0, y: 0.0, width: 4.0, height: 4.0 }, layers: 0, mask: 1 }
+const BOX: EntityKind = EntityKind {
+  width: 4.0,
+  height: 4.0,
+  animation: STILL,
+  colliders: #[BODY, NONE, NONE, NONE],
+  collider_count: 1,
+  max_speed: 4.0,
+  acceleration: 4.0,
+  friction: 4.0,
+  gravity: 0.0
+}
+const OPEN: [8]u32 = #[0, 0, 0, 0, 1, 1, 1, 1]
+const WALLED: [8]u32 = #[1, 0, 0, 0, 1, 1, 1, 1]
+const STARTS: [3]u32 = #[0, 0, 1]
+const SOLID: [1]Collider = #[Collider { shape: Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }, layers: 1, mask: 0 }]
+const PLANET: Ring = Ring { x: 16.0, y: 16.0, radius: 16.0, columns: 4 }
+const WEDGES: [4]u32 = #[1, 2, 3, 4]
+
+let near = pure (a: f32, b: f32) -> bool => (a - b).abs() < 0.01
+
+let main = () -> u8 => {
+  // Round the planet and back.
+  if !near(PLANET.around(), 32.0) || !near(PLANET.angle_at(8.0), 90.0) { return 3 }
+  let (tx, ty) = PLANET.world_at(0.0, 0.0)
+  if !near(tx, 16.0) || !near(ty, 0.0) { return 4 }
+  let (rx, ry) = PLANET.world_at(8.0, 4.0)
+  if !near(rx, 28.0) || !near(ry, 16.0) { return 5 }
+  let (ux, uy) = PLANET.unrolled_at(28.0, 16.0)
+  if !near(ux, 8.0) || !near(uy, 4.0) { return 6 }
+  let (lx, _) = PLANET.unrolled_at(4.0, 16.0)
+  if !near(lx, 24.0) { return 7 }
+  if !near(PLANET.wrapped(-4.0), 28.0) || !near(PLANET.toward(30.0, 2.0), 4.0) { return 8 }
+  if !near(PLANET.toward(2.0, 30.0), -4.0) { return 9 }
+  let placed = PLANET.placed(Sprite { x: 6.0, y: 0.0, width: 4.0, height: 4.0, sheet_x: 0, sheet_y: 0 }, 0.0, 0.0)
+  if !near(placed.angle, 90.0) || !near(placed.x, 28.0) || !near(placed.y, 14.0) { return 10 }
+  // Off the right edge and in at the left, sliding on from where it was.
+  var b = BOX.spawn(20.0, 0.0)
+  for _ in 0..<9 {
+    b.push(1.0, 0.0)
+    b.move_in(OPEN, 4, 0, STARTS, SOLID, true, 8.0, true)
+  }
+  if !near(b.x(), 24.0) || !near(b.was_x, 20.0) { return 11 }
+  // A wall in the first column stops it at the right edge.
+  var w = BOX.spawn(20.0, 0.0)
+  for _ in 0..<9 {
+    w.push(1.0, 0.0)
+    w.move_in(WALLED, 4, 0, STARTS, SOLID, true, 8.0, true)
+  }
+  if !near(w.x(), 28.0) { return 12 }
+  // Not wrapping, the map's edge stops it.
+  var e = BOX.spawn(20.0, 0.0)
+  for _ in 0..<9 {
+    e.push(1.0, 0.0)
+    e.move_in(OPEN, 4, 0, STARTS, SOLID)
+  }
+  if !near(e.x(), 28.0) { return 13 }
+  // A camera on the planet follows him where he is in the world — not kept inside it — turned
+  // so his ground is below him, and shows him there, turned with it.
+  var view = Camera { world_width: 32.0, world_height: 32.0, view_width: 8.0, view_height: 8.0, ring: Some(PLANET) }
+  view.zone = view.centred_zone(4.0, 4.0)
+  view.follow(6.0, 0.0, 4.0, 4.0)
+  if !near(view.x, 26.0) || !near(view.y, 12.0) || !near(view.angle, -90.0) { return 14 }
+  let (sx, sy, turned) = view.shown(6.0, 0.0, 4.0, 4.0)
+  if !near(sx, 2.0) || !near(sy, 2.0) || !near(turned, 90.0) { return 15 }
+
+  if !screen.open("ring", 32, 32) { return 2 }
+  // Tiles 1–4: blue, red, green, white.
+  var tiles: [320]u32 = #[0; 320]
+  let colours: [4]u32 = #[0xFF0000FF, 0xFFFF0000, 0xFF00FF00, 0xFFFFFFFF]
+  for row in 0..<8 {
+    for k in 0..<4 {
+      for column in 0..<8 { tiles[row * 40 + (k + 1) * 8 + column] = colours[k] }
+    }
+  }
+  screen.load_tiles(5, tiles)
+  planes.write_plane(planes.PLANE_B, WEDGES, 4)
+  planes.set_ring(planes.PLANE_B, PLANET)
+  while screen.running() {
+    sprites.clear()
+    screen.show()
+  }
+  screen.close()
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	frame := playGame(t, src, "--frames", "1")
+	blue, red, green, white, black := [3]byte{0, 0, 255}, [3]byte{255, 0, 0}, [3]byte{0, 255, 0}, [3]byte{255, 255, 255}, [3]byte{0, 0, 0}
+	for _, c := range []struct {
+		x, y int
+		want [3]byte
+		what string
+	}{
+		{22, 10, blue, "column 0, top to right"},
+		{22, 22, red, "column 1, right to bottom"},
+		{10, 22, green, "column 2, bottom to left"},
+		{10, 10, white, "column 3, left to top"},
+		{16, 16, black, "the core"},
+		{2, 2, black, "outside the planet"},
+	} {
+		if got := frame.at(c.x, c.y); got != c.want {
+			t.Errorf("%s: (%d, %d) is %v, want %v", c.what, c.x, c.y, got, c.want)
 		}
 	}
 }

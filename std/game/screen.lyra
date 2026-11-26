@@ -99,6 +99,7 @@ import bindings.sdl3.{
   set_default_scale_mode,
   set_texture_scale_mode,
   Color,
+  Vertex,
   rgb,
   Rect,
   Texture,
@@ -139,6 +140,7 @@ import std.game.planes.{
 }
 import std.game.sprites
 import std.game.sprites.{ Sprite }
+import std.game.ring.{ Ring, TURN_RADIANS }
 import std.game.raster
 
 /// Updates a second, whatever the display's rate: a game's speeds are pixels an update, and
@@ -1118,7 +1120,7 @@ let draw_window = (r: Renderer, front: bool) -> void => {
 }
 
 /// `p` where it shows `t` of the way from the update before.
-let scrolled = (p: Plane, t: f32) -> Plane => {
+let scrolled = (p: ref Plane, t: f32) -> Plane => {
   let (x, y) = p.scrolled_at(t)
   Plane { p | x: x, y: y, column_shown: p.column_ticks_at(t) }
 }
@@ -1129,13 +1131,18 @@ let scrolled = (p: Plane, t: f32) -> Plane => {
 /// split, scrolled as the split says.
 let draw_banded = (
   r: Renderer,
-  plane: Plane,
+  plane: ref Plane,
   t: f32,
   front: bool,
   top: i64,
   bottom: i64
 ) -> void => {
   let p = scrolled(plane, t)
+  if p.ring.is_some() {
+    // A ring has no bands or split: drawn whole, once.
+    draw_plane(r, p, front, top, bottom)
+    return
+  }
   if p.split_line > 0 && p.split_line < bottom {
     // Split ([planes.set_split]): above its line the plane's own scroll, below it the split's.
     let at = p.split_line.max(top)
@@ -1150,7 +1157,7 @@ let draw_banded = (
 /// screen rows `top` and `bottom`.
 let draw_bands = (
   r: Renderer,
-  p: Plane,
+  p: ref Plane,
   t: f32,
   front: bool,
   top: i64,
@@ -1200,8 +1207,18 @@ let band_x = pure (band: Band, view_x: f32, ticks: f32, from: f32) -> f32 => {
 /// A plane's cells that show between screen rows `top` and `bottom`, those in front or
 /// those behind — its map again past each side where it repeats, and each of its columns
 /// moved by its ripple ([planes.scroll_columns]).
-let draw_plane = (r: Renderer, p: Plane, front: bool, top: i64, bottom: i64) -> void => {
+let draw_plane = (
+  r: Renderer,
+  p: ref Plane,
+  front: bool,
+  top: i64,
+  bottom: i64
+) -> void => {
   if p.width <= 0 || top >= bottom { return }
+  if let Some(ring) = p.ring {
+    draw_ring(r, p, ring, front)
+    return
+  }
   if let Some(layout) = p.layout {
     draw_laid_out(r, p, layout, front)
     return
@@ -1230,7 +1247,7 @@ let draw_plane = (r: Renderer, p: Plane, front: bool, top: i64, bottom: i64) -> 
 /// [draw_plane]'s cells between screen columns `left` and `right` too.
 let draw_cells = (
   r: Renderer,
-  p: Plane,
+  p: ref Plane,
   front: bool,
   top: i64,
   bottom: i64,
@@ -1292,9 +1309,136 @@ let draw_cells = (
   }
 }
 
+/// A plane bent round a planet (`planes.set_ring`): each cell a wedge of the ring — the
+/// tile's top on the outer arc, its bottom on the inner, the arcs drawn as straight edges, two
+/// triangles a tile — those in front or those behind, drawn a palette's art at a time. Cells
+/// wholly outside the part of the frame being drawn are left out; rows reaching past the
+/// planet's middle are not drawn.
+let draw_ring = (r: Renderer, p: ref Plane, ring: Ring, front: bool) -> void => {
+  let rows = p.cells.len() / p.width
+  if rows <= 0 { return }
+  let side = f32(tile_side)
+  // Each column's edges' directions, worked out once: column k's left edge is k's, its right
+  // edge k + 1's.
+  let step = TURN_RADIANS / f32(p.width)
+  let across = [k in 0..<=p.width | (f32(k) * step).sin()]
+  let up = [k in 0..<=p.width | (f32(k) * step).cos()]
+  // Drawn at world less the scroll, moved onto the stage; the part being drawn, in the world.
+  let ox = shift_x - p.x
+  let oy = shift_y - p.y
+  let left = p.x + f32(view_left)
+  let right = p.x + f32(view_right)
+  let top = p.y + f32(view_top)
+  let bottom = p.y + f32(view_bottom)
+  // The cells by palette, each a list of cell indices.
+  var by_palette: [][]i64 = [k in 0..<PALETTES | [i64(0); 0]]
+  for row in 0..<rows {
+    let outer = ring.radius - f32(row) * side
+    if outer <= 0.0 { break }
+    let inner = (outer - side).max(0.0)
+    // Rows wholly further from the middle than the part drawn, or nearer: none shown.
+    if !ring_row_seen(ring, inner, outer, left, top, right, bottom) { continue }
+    for column in 0..<p.width {
+      let word = p.cells[row * p.width + column]
+      if (word & TILE_MASK) == 0 || ((word & FRONT) != 0) != front { continue }
+      // The wedge's box: its four corners' (an arc's bulge is under a pixel at any size a
+      // planet is drawn).
+      let x0 = ring.x + outer * across[column]
+      let x1 = ring.x + outer * across[column + 1]
+      let x2 = ring.x + inner * across[column + 1]
+      let x3 = ring.x + inner * across[column]
+      let y0 = ring.y - outer * up[column]
+      let y1 = ring.y - outer * up[column + 1]
+      let y2 = ring.y - inner * up[column + 1]
+      let y3 = ring.y - inner * up[column]
+      if x0
+        .max(x1)
+        .max(x2.max(x3)) < left || x0.min(x1).min(x2.min(x3)) > right { continue }
+      if y0
+        .max(y1)
+        .max(y2.max(y3)) < top || y0.min(y1).min(y2.min(y3)) > bottom { continue }
+      let palette = i64((word & PALETTE_MASK) >> PALETTE_SHIFT)
+      by_palette[palette].push(row * p.width + column)
+    }
+  }
+  for palette in 0..<PALETTES {
+    if by_palette[palette].len() == 0 { continue }
+    let Some(art) = if band_tiles[palette] >= 0 && tint_art[band_tiles[palette]].is_some() {
+      tint_art[band_tiles[palette]]
+    } else { tile_art[palette] } else { continue }
+    var vertices: []Vertex = []
+    var indices: []i32 = []
+    for at in by_palette[palette] {
+      let row = at / p.width
+      let column = at % p.width
+      let word = p.cells[at]
+      let outer = ring.radius - f32(row) * side
+      let inner = (outer - side).max(0.0)
+      let (ax, ay) = tile_at(planes.shown_tile(i64(word & TILE_MASK)))
+      // The tile's corners in the art, as fractions of it, flipped as the cell shows it.
+      let ul = f32(ax) / art.width
+      let ur = f32(ax + tile_side) / art.width
+      let vt = f32(ay) / art.height
+      let vb = f32(ay + tile_side) / art.height
+      let (u0, u1) = if (word & FLIP_X) != 0 { (ur, ul) } else { (ul, ur) }
+      let (v0, v1) = if (word & FLIP_Y) != 0 { (vb, vt) } else { (vt, vb) }
+      let first = i32(vertices.len())
+      vertices.push(corner(
+        ring.x + outer * across[column] + ox,
+        ring.y - outer * up[column] + oy,
+        u0,
+        v0
+      ))
+      vertices.push(corner(
+        ring.x + outer * across[column + 1] + ox,
+        ring.y - outer * up[column + 1] + oy,
+        u1,
+        v0
+      ))
+      vertices.push(corner(
+        ring.x + inner * across[column + 1] + ox,
+        ring.y - inner * up[column + 1] + oy,
+        u1,
+        v1
+      ))
+      vertices.push(corner(
+        ring.x + inner * across[column] + ox,
+        ring.y - inner * up[column] + oy,
+        u0,
+        v1
+      ))
+      for k in #[0, 1, 2, 0, 2, 3] { indices.push(first + i32(k)) }
+    }
+    r.draw_textured_geometry(art, vertices, indices)
+  }
+}
+
+/// Whether any of the ring between radii `inner` and `outer` is inside the box `left`..`right`,
+/// `top`..`bottom` of the world: the box's nearest point is no further than `outer` from the
+/// planet's middle, and its furthest corner no nearer than `inner`.
+let ring_row_seen = pure (
+  ring: Ring,
+  inner: f32,
+  outer: f32,
+  left: f32,
+  top: f32,
+  right: f32,
+  bottom: f32
+) -> bool => {
+  let nx = ring.x.clamp(left, right) - ring.x
+  let ny = ring.y.clamp(top, bottom) - ring.y
+  let fx = (left - ring.x).abs().max((right - ring.x).abs())
+  let fy = (top - ring.y).abs().max((bottom - ring.y).abs())
+  nx * nx + ny * ny <= outer * outer && fx * fx + fy * fy >= inner * inner
+}
+
+/// A corner of a textured triangle at (`x`, `y`), the art read at (`u`, `v`), white.
+let corner = pure (x: f32, y: f32, u: f32, v: f32) -> Vertex =>
+  Vertex { x: x, y: y, r: 1.0, g: 1.0, b: 1.0, a: 1.0, u: u, v: v }
+
 /// A plane of another layout: its cells in row order, later ones over earlier, each its
 /// block of tiles standing on its box's bottom-left.
-let draw_laid_out = (r: Renderer, p: Plane, layout: Layout, front: bool) -> void => {
+let draw_laid_out = (r: Renderer, p: ref Plane, layout: Layout, front: bool) -> void => {
   let rows = p.cells.len() / p.width
   let sx = p.x.floor()
   let sy = p.y.floor()

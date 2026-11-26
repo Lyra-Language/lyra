@@ -31,12 +31,19 @@ module std.game.camera
 //! follows stays in the middle when its zone is centred there (`centred_zone`); [on_screen]
 //! is where the game places a sprite, and `screen.shown_at` where it then shows.
 //!
+//! **A camera may look at a planet** (`ring`, `std.game.ring`): then what it follows and
+//! shows is placed in the planet's unrolled map — an entity moving round it as on a flat
+//! level — and the camera finds it in the world, turns so its ground is below it, and is
+//! never kept inside the world, which a planet has no edge of. [shown] is where something
+//! placed so shows, and how far it is turned.
+//!
 //! **A plane holds the whole map** (`std.game.planes`), so scrolling is only telling the
 //! plane where the view is; [show_map] and [scroll_map] keep the Genesis camera's names, so
 //! a game ports between the two unchanged.
 
 import std.game.planes
 import std.game.screen
+import std.game.ring.{ Ring }
 
 /// The part of the screen what a camera follows may move in without the view moving, in
 /// screen pixels: `left` ≤ x and x + its width ≤ `right`, and the same down.
@@ -66,6 +73,9 @@ pub struct Camera {
   /// The world drawn this many times its size about the screen's middle: above 1 nearer,
   /// below it further off ([turn_screen]).
   zoom: f32 = 1.0,
+  /// The planet what it follows and shows is placed on, in its unrolled map; `None`, the
+  /// world's own places.
+  ring: Maybe<Ring> = None,
 }
 
 impl Camera {
@@ -94,18 +104,34 @@ impl Camera {
   /// pixels) inside the camera's zone: it moves only when the rectangle crosses the zone's
   /// edge, and then just enough — never past the world's edges. Once an update, after
   /// moving what it follows.
+  ///
+  /// On a planet (`ring`) the rectangle is in its unrolled map: the camera follows it where
+  /// it is in the world, and turns so its ground is below it.
   pub let follow = (self: mut, x: f32, y: f32, width: f32, height: f32) -> void => {
     let z = self.effective_zone()
-    self.x = along(self.x, x, width, z.left, z.right, self.view_width, self.world_width)
+    let free = self.ring.is_some()
+    let (wx, wy) = self.in_world(x, y, width, height)
+    self.x = along(
+      self.x,
+      wx,
+      width,
+      z.left,
+      z.right,
+      self.view_width,
+      self.world_width,
+      free
+    )
     self.y = along(
       self.y,
-      y,
+      wy,
       height,
       z.top,
       z.bottom,
       self.view_height,
-      self.world_height
+      self.world_height,
+      free
     )
+    if let Some(ring) = self.ring { self.angle = -ring.angle_at(x + width / 2.0) }
   }
 
   /// The view a step of `speed` pixels towards top-left (`x`, `y`) along the straight line — the
@@ -113,8 +139,8 @@ impl Camera {
   /// held inside the world, as [follow] holds the view — whether it is there now: a
   /// cutscene's camera, which pans rather than follows. Once an update in place of [follow].
   pub let pan_to = (self: mut, x: f32, y: f32, speed: f32) -> bool => {
-    let tx = inside(x, self.view_width, self.world_width)
-    let ty = inside(y, self.view_height, self.world_height)
+    let tx = self.kept(x, self.view_width, self.world_width)
+    let ty = self.kept(y, self.view_height, self.world_height)
     // Along the straight line: the longer way at `speed`, the shorter its share, both
     // arriving together.
     let fast = speed.max(0.25)
@@ -138,10 +164,21 @@ impl Camera {
     y: f32,
     width: f32,
     height: f32
-  ) -> (f32, f32) => (
-    inside(x + width / 2.0 - self.view_width / 2.0, self.view_width, self.world_width),
-    inside(y + height / 2.0 - self.view_height / 2.0, self.view_height, self.world_height)
-  )
+  ) -> (f32, f32) => {
+    let (wx, wy) = self.in_world(x, y, width, height)
+    (
+      self.kept(
+        wx + width / 2.0 - self.view_width / 2.0,
+        self.view_width,
+        self.world_width
+      ),
+      self.kept(
+        wy + height / 2.0 - self.view_height / 2.0,
+        self.view_height,
+        self.world_height
+      )
+    )
+  }
 
   /// The view made `width` × `height` — the screen's, when it fills the window by showing
   /// more (`screen.Expand`, whose size changes with the window): kept centred where it was,
@@ -153,8 +190,8 @@ impl Camera {
     let dh = height - self.view_height
     if dw.abs() < 0.5 && dh.abs() < 0.5 { return }
     let zoned = self.zone.right > self.zone.left || self.zone.bottom > self.zone.top
-    self.x = inside(self.x - dw / 2.0, width, self.world_width)
-    self.y = inside(self.y - dh / 2.0, height, self.world_height)
+    self.x = self.kept(self.x - dw / 2.0, width, self.world_width)
+    self.y = self.kept(self.y - dh / 2.0, height, self.world_height)
     self.view_width = width
     self.view_height = height
     if zoned {
@@ -173,8 +210,8 @@ impl Camera {
   /// [follow] keeps it: where a camera starts that nothing has followed yet.
   pub let kept_inside = pure (self) -> Camera => Camera {
     self |
-    x: inside(self.x, self.view_width, self.world_width),
-    y: inside(self.y, self.view_height, self.world_height),
+    x: self.kept(self.x, self.view_width, self.world_width),
+    y: self.kept(self.y, self.view_height, self.world_height),
   }
 
   /// The view as a layer scrolling at `fx`, `fy` of its speed sees the world (1.0 with it,
@@ -186,10 +223,42 @@ impl Camera {
   pub let on_screen = pure (self, x: f32, y: f32) -> (f32, f32) =>
     (x - self.x, y - self.y)
 
+  /// Where something `width` × `height`, its top-left at (`x`, `y`), shows on the screen, and
+  /// how far it is turned there: [on_screen] and no turn — or, on a planet, placed in its
+  /// unrolled map, its middle where the planet has it and turned as the ground is there.
+  pub let shown = pure (
+    self,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32
+  ) -> (f32, f32, f32) => {
+    let Some(ring) = self.ring else { return (x - self.x, y - self.y, 0.0) }
+    let (cx, cy) = ring.world_at(x + width / 2.0, y + height / 2.0)
+    (
+      cx - width / 2.0 - self.x,
+      cy - height / 2.0 - self.y,
+      ring.angle_at(x + width / 2.0)
+    )
+  }
+
   /// Whether something `width` × `height` with its top-left at (`x`, `y`) on the screen
-  /// shows on it.
-  pub let sees = pure (self, x: f32, y: f32, width: f32, height: f32) -> bool =>
-    x > -width && x < self.view_width && y > -height && y < self.view_height
+  /// shows on it — on a turned or zoomed screen, on any of the frame it shows
+  /// (`screen.turned_cover`).
+  pub let sees = pure (self, x: f32, y: f32, width: f32, height: f32) -> bool => {
+    let turned = (self.angle - 360.0 * f32((self.angle / 360.0).round())).abs() > 0.0001 ||
+      (self.zoom - 1.0).abs() > 0.0001
+    if !turned {
+      return x > -width && x < self.view_width && y > -height && y < self.view_height
+    }
+    let (left, top, right, bottom) = screen.turned_cover(
+      self.view_width,
+      self.view_height,
+      self.angle,
+      self.zoom
+    )
+    x > f32(left) - width && x < f32(right) && y > f32(top) - height && y < f32(bottom)
+  }
 
   /// A map into `plane`, scrolled to the view: `cells` row by row, `width` cells a row.
   /// Once — and again to show another map there.
@@ -247,6 +316,19 @@ impl Camera {
 
   // ── Beneath ──────────────────────────────────────────────────────────────────────────
 
+  /// The top-left in the world of a rectangle `width` × `height` at (`x`, `y`) — on a planet,
+  /// in its unrolled map, where its middle is in the world.
+  let in_world = pure (self, x: f32, y: f32, width: f32, height: f32) -> (f32, f32) => {
+    let Some(ring) = self.ring else { return (x, y) }
+    let (cx, cy) = ring.world_at(x + width / 2.0, y + height / 2.0)
+    (cx - width / 2.0, cy - height / 2.0)
+  }
+
+  /// A view's start `at` kept as [inside] keeps it — or, on a planet, which has no edge, at a
+  /// whole pixel only.
+  let kept = pure (self, at: f32, screen_size: f32, world: f32) -> f32 =>
+    if self.ring.is_some() { whole(at) } else { inside(at, screen_size, world) }
+
   /// The zone, or the whole view when none was set.
   let effective_zone = pure (self) -> Zone =>
     if self.zone.right > self.zone.left || self.zone.bottom > self.zone.top {
@@ -264,22 +346,23 @@ pub let scroll_columns = (plane: i64, wave: planes.ColumnWave, ticks: i64) -> vo
 
 // ── Beneath ──────────────────────────────────────────────────────────────────────────
 
-/// One axis of [follow]: the view's start `at` moved so `from`..`from + size` stays
-/// between `low` and `high` on the screen, then kept inside `world`, at a whole pixel.
-/// Something bigger than the zone is centred on it; a world smaller than the view is centred
-/// in it ([inside]).
 /// `at` moved `by` towards `to`, never past it.
 let toward = pure (at: f32, to: f32, by: f32) -> f32 =>
   if at < to { (at + by).min(to) } else { (at - by).max(to) }
 
+/// One axis of [follow]: the view's start `at` moved so `from`..`from + size` stays
+/// between `low` and `high` on the screen, then kept inside `world`, at a whole pixel —
+/// unless `free`, at a whole pixel only. Something bigger than the zone is centred on it; a
+/// world smaller than the view is centred in it ([inside]).
 let along = pure (
   at: f32,
   from: f32,
   size: f32,
   low: f32,
   high: f32,
-  screen: f32,
-  world: f32
+  screen_size: f32,
+  world: f32,
+  free: bool = false
 ) -> f32 => {
   var moved = at
   if size > high - low {
@@ -289,7 +372,7 @@ let along = pure (
   } else if from + size > at + high {
     moved = from + size - high
   }
-  inside(moved, screen, world)
+  if free { whole(moved) } else { inside(moved, screen_size, world) }
 }
 
 /// A view's start `at`, `screen` long, kept inside `world` at a whole pixel — or, for a world

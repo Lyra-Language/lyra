@@ -33,6 +33,11 @@ module std.game.planes
 //! plane may **repeat across** ([set_repeats]), its map shown again past each side, which
 //! bands moving apart from the plane want; a console needs it for them, this runtime not.
 //!
+//! **A plane may be bent round a planet** ([set_ring], `std.game.ring`): its columns going
+//! round it clockwise from the top and its rows down towards the core, a tile a wedge of the
+//! ring. Its scroll is still the view's top-left in the world. Bands, a split and rippling
+//! columns are a flat plane's; a ring's map always repeats round.
+//!
 //! **Its columns may ripple up and down**, as the Genesis's column scroll does: a
 //! [ColumnWave] given each update by [scroll_columns], a column every [COLUMN_TILES] tiles of
 //! the screen.
@@ -41,6 +46,7 @@ module std.game.planes
 //! collision can name these without the window.
 
 import std.game.sprites
+import std.game.ring.{ Ring }
 
 /// The planes, as the Genesis names them: A in front of B.
 pub const PLANE_A: i64 = 0
@@ -130,6 +136,8 @@ pub struct Plane {
   scrolled_in: i64 = -1,
   /// `None` for the tile art's square grid.
   layout: Maybe<Layout> = None,
+  /// The planet its map is bent round ([set_ring]); `None` for a flat plane.
+  ring: Maybe<Ring> = None,
   /// Its map shown again past each side ([set_repeats]).
   repeats: bool = false,
   /// Its lines' bands, in order down the map ([scroll_bands]), the camera's x they scroll
@@ -173,6 +181,7 @@ pub let write_plane<const N: i64> = (
     width: width,
     scrolled_in: -1,
     layout: None,
+    ring: None,
     repeats: false,
     bands: [],
     banded_in: -1,
@@ -273,6 +282,13 @@ pub let set_layout = (plane: i64, layout: Layout) -> void => {
   if plane >= 0 && plane < all.len() { all[plane].layout = Some(layout) }
 }
 
+/// `plane`'s map bent round `ring`: its columns round the planet clockwise from the top, its
+/// rows down towards the core — `ring.columns` should be the map's width. After
+/// [write_plane], which makes a plane flat again.
+pub let set_ring = (plane: i64, ring: Ring) -> void => {
+  if plane >= 0 && plane < all.len() && plane != WINDOW { all[plane].ring = Some(ring) }
+}
+
 /// Tiles that step through others as the game runs, replacing any before: `table` is runs of
 /// a tile, how many steps, then each step's tile and milliseconds.
 pub let animate_tiles<const N: i64> = (table: ref [N]i64) -> void => {
@@ -369,7 +385,12 @@ impl Plane {
     } else { f32(self.column_ticks) }
 
   /// How far its column `k` (from the screen's left) is moved down, its ripple `ticks` in.
-  pub let column_offset = pure (self, k: i64, column_width: f32, ticks: f32) -> f32 => {
+  pub let column_offset = pure (
+    self: ref,
+    k: i64,
+    column_width: f32,
+    ticks: f32
+  ) -> f32 => {
     let w = self.columns
     let passing = if w.wave_updates > 0.0001 || w.wave_updates < -0.0001 {
       ticks / w.wave_updates

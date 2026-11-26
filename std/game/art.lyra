@@ -107,9 +107,16 @@ impl Entity {
         self.shown_row = row
       }
     }
-    let (sx, sy) = self.view_of(view).on_screen(self.x(), self.y())
+    // Where it shows, and how far the ground turns it there — on a planet, as it stands.
+    let (sx, sy, ground) = self.view_of(view).shown(
+      self.x(),
+      self.y(),
+      self.kind.width,
+      self.kind.height
+    )
+    let angle = self.angle + ground
     // Grown or turned, it reaches past its box: one partly on the screen is still drawn.
-    let pad = if self.scale > 1.0 || self.angle < 0.0 || self.angle > 0.0 { self.kind.width.max(self.kind.height) * self.scale.max(1.0) } else { 0.0 }
+    let pad = if self.scale > 1.0 || angle < 0.0 || angle > 0.0 { self.kind.width.max(self.kind.height) * self.scale.max(1.0) } else { 0.0 }
     let first = sprites.listed()
     if view.sees(
       sx - pad,
@@ -123,7 +130,7 @@ impl Entity {
         sy,
         self.tick,
         self.mirrored,
-        self.angle,
+        angle,
         self.scale
       )
     }
@@ -152,7 +159,12 @@ impl Entity {
     waits: ref [W]PathWait
   ) -> void => {
     if self.alive && self.path_state == PATH_WAITING && self.path_when_seen {
-      let (sx, sy) = self.view_of(view).on_screen(self.x(), self.y())
+      let (sx, sy, _) = self.view_of(view).shown(
+        self.x(),
+        self.y(),
+        self.kind.width,
+        self.kind.height
+      )
       if view.sees(sx, sy, self.kind.width, self.kind.height) { self.start_path() }
     }
     self.follow_path(points, waits)
@@ -215,7 +227,12 @@ pub let despawn_off_screen<const N: i64> = (
 ) -> void => {
   for i in 0..<N {
     if !self[i].alive { continue }
-    let (sx, sy) = self[i].view_of(view).on_screen(self[i].x(), self[i].y())
+    let (sx, sy, _) = self[i].view_of(view).shown(
+      self[i].x(),
+      self[i].y(),
+      self[i].kind.width,
+      self[i].kind.height
+    )
     if !view.sees(sx, sy, self[i].kind.width, self[i].kind.height) { self[i].despawn() }
   }
 }

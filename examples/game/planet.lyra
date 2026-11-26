@@ -1,0 +1,251 @@
+// A hero who walks all the way round a small planet (`std.game.ring`): its map an ordinary
+// one, bent round the planet as it is drawn, and the camera turned so the ground is always
+// below him. A cave runs under the surface, and ledges float above it.
+//
+//   lyrac run planet.lyra             # left and right walk, Z or up jumps
+//   lyrac run planet.lyra -- --frames 240 --hold right --ppm planet.ppm   # plays itself
+//
+// He moves, lands and is stopped in the unrolled map, as on a flat level — the map wraps, so
+// walking off its right edge is walking on round the planet. Only drawing bends it: the map
+// in plane A round the planet, his sprite placed and turned on it (`Ring.placed`), and the
+// camera turned by the planet's angle under him (`Camera.angle`).
+
+import std.game.screen
+import std.game.pad
+import std.game.planes
+import std.game.sprites
+import std.game.sprites.{ Sprite }
+import std.game.camera.{ Camera }
+import std.game.ring.{ Ring }
+import std.game.collision.{ Shape, Collider }
+import std.game.entity.{ Animation, EntityKind }
+
+/// The screen.
+const WIDTH: i64 = 320
+const HEIGHT: i64 = 224
+
+/// The planet's map: 126 columns round — its surface, 160 pixels from the middle, a circle of
+/// square tiles — and 28 rows from the sky above the ledges down to the core.
+const COLUMNS: i64 = 126
+const ROWS: i64 = 28
+/// The row the ground starts at; above it, sky and ledges.
+const SURFACE: i64 = 8
+
+/// The planet, in the middle of a world 800 pixels square, its map's top edge (the sky's) 224
+/// pixels from its middle.
+const PLANET: Ring = Ring { x: 400.0, y: 400.0, radius: 224.0, columns: 126 }
+const WORLD_SIZE: f32 = 800.0
+
+/// The hero: 16 × 16, his body a little narrower than his picture.
+const HERO_SIZE: f32 = 16.0
+const STILL: Animation = Animation {
+  sprite: 0,
+  first: 0,
+  count: 1,
+  total: 1,
+  looping: false
+}
+const NONE: Collider = Collider {
+  shape: Shape { x: 0.0, y: 0.0, width: 0.0, height: 0.0 },
+  layers: 0,
+  mask: 0
+}
+const BODY: Collider = Collider {
+  shape: Shape { x: 3.0, y: 2.0, width: 10.0, height: 14.0 },
+  layers: 0,
+  mask: 1
+}
+const HERO: EntityKind = EntityKind {
+  width: HERO_SIZE,
+  height: HERO_SIZE,
+  animation: STILL,
+  colliders: #[BODY, NONE, NONE, NONE],
+  collider_count: 1,
+  max_speed: 2.0,
+  acceleration: 0.25,
+  friction: 0.25,
+  gravity: 0.25,
+  jump_speed: 5.0,
+}
+
+/// The tiles: blank, grass, dirt, rock and a ledge — every one but the blank solid.
+const STARTS: [6]u32 = #[0, 0, 1, 2, 3, 4]
+const SOLID: Shape = Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }
+const SHAPES: [4]Collider = #[
+  Collider { shape: SOLID, layers: 1, mask: 0 },
+  Collider { shape: SOLID, layers: 1, mask: 0 },
+  Collider { shape: SOLID, layers: 1, mask: 0 },
+  Collider { shape: SOLID, layers: 1, mask: 0 },
+]
+const GRASS: u32 = 1
+const DIRT: u32 = 2
+const ROCK: u32 = 3
+const LEDGE: u32 = 4
+/// The stars' tile, in the sky behind.
+const STAR: u32 = 5
+
+let main = () -> u8 => {
+  if !screen.open("Planet", WIDTH, HEIGHT) { return 1 }
+  screen.set_backdrop(8, 8, 24)
+  screen.load_tiles(6, tile_art())
+  screen.load_sprites(32, hero_art())
+  let map = planet_map()
+  planes.write_plane(planes.PLANE_A, map, COLUMNS)
+  planes.set_ring(planes.PLANE_A, PLANET)
+  planes.write_plane(planes.PLANE_B, sky(), 100)
+
+  var view = Camera {
+    world_width: WORLD_SIZE,
+    world_height: WORLD_SIZE,
+    view_width: f32(WIDTH),
+    view_height: f32(HEIGHT),
+  }
+  view.zone = view.centred_zone(HERO_SIZE, HERO_SIZE)
+  // Standing on the grass at the top of the planet.
+  var hero = HERO.spawn(4.0, f32(SURFACE * 8) - HERO_SIZE)
+  var step = 0
+  var walked = 0
+  var before: u16 = 0
+  while screen.running() {
+    for _ in 0..<screen.updates_due() {
+      let buttons = pad.read(1)
+      var dx: f32 = 0.0
+      if pad.held(buttons, pad.LEFT) { dx = -1.0 }
+      if pad.held(buttons, pad.RIGHT) { dx = 1.0 }
+      if dx < 0.0 { hero.mirrored = true }
+      if dx > 0.0 { hero.mirrored = false }
+      if pad.pressed(buttons, before, pad.A) || pad.pressed(buttons, before, pad.UP) {
+        hero.jump()
+      }
+      before = buttons
+      hero.push(dx, 0.0)
+      hero.move_in(map, COLUMNS, 0, STARTS, SHAPES, true, 8.0, true)
+      // A step of the walk every 8 updates on the ground.
+      if hero.on_floor && (hero.x() - hero.was_x).abs() > 0.1 {
+        walked += 1
+        if walked == 8 {
+          walked = 0
+          step = 1 - step
+        }
+      } else {
+        step = 0
+        walked = 0
+      }
+      // The camera on him, turned so the planet's ground is below him.
+      let middle = hero.x() + HERO_SIZE / 2.0
+      let (wx, wy) = PLANET.world_at(middle, hero.y() + HERO_SIZE / 2.0)
+      view.follow(wx - HERO_SIZE / 2.0, wy - HERO_SIZE / 2.0, HERO_SIZE, HERO_SIZE)
+      view.angle = -PLANET.angle_at(middle)
+      view.turn_screen()
+    }
+    sprites.clear()
+    sprites.add(PLANET.placed(
+      Sprite {
+        x: hero.x(),
+        y: hero.y(),
+        width: HERO_SIZE,
+        height: HERO_SIZE,
+        sheet_x: f32(step) * HERO_SIZE,
+        sheet_y: 0.0,
+        flip_x: hero.mirrored,
+        was_x: hero.was_x,
+        was_y: hero.was_y,
+        was_there: true,
+      },
+      view.x,
+      view.y
+    ))
+    planes.set_scroll(planes.PLANE_A, view.x, view.y)
+    // The stars far off, moving a quarter as fast.
+    let far = view.parallaxed(0.25, 0.25)
+    planes.set_scroll(planes.PLANE_B, far.x, far.y)
+    screen.show()
+  }
+  screen.close()
+}
+
+/// The planet's map, row by row from the sky down: ledges floating above the surface, grass on
+/// it, dirt and then rock beneath — and a cave, in at a hole in the grass, along under the
+/// surface and out at another.
+let planet_map = pure () -> [3528]u32 => {
+  var cells: [3528]u32 = #[0; 3528]
+  for row in 0..<ROWS {
+    for column in 0..<COLUMNS {
+      var tile: u32 = 0
+      if row == 5 && ((column >= 20 && column < 27) || (column >= 60 && column < 65) || (column >= 100 && column < 106)) {
+        tile = LEDGE
+      } else if row == SURFACE {
+        tile = GRASS
+      } else if row > SURFACE {
+        tile = if row < 16 { DIRT } else { ROCK }
+      }
+      // The cave: down at columns 40–42, along rows 11–13 to 80, up at 78–80.
+      let shaft = (column >= 40 && column < 43) || (column >= 78 && column < 81)
+      if shaft && row >= SURFACE && row < 14 { tile = 0 }
+      if column >= 40 && column < 81 && row >= 11 && row < 14 { tile = 0 }
+      cells[row * COLUMNS + column] = tile
+    }
+  }
+  cells
+}
+
+/// The sky behind: a star here and there in a map of 100 × 100 cells, where a hash of its
+/// place says.
+let sky = pure () -> [10000]u32 => {
+  var cells: [10000]u32 = #[0; 10000]
+  for i in 0..<10000 {
+    // Two steps of a Lehmer generator from the place, its high bits: the stars fall in no
+    // pattern.
+    let h = ((i + 1) * 48271 % 2147483647) * 48271 % 2147483647 >> 8
+    if h % 29 == 0 { cells[i] = STAR }
+  }
+  cells
+}
+
+/// Six tiles side by side: blank, grass on dirt, dirt, rock, a ledge and a star.
+let tile_art = pure () -> [384]u32 => {
+  var art: [384]u32 = #[0; 384]
+  for row in 0..<8 {
+    for column in 0..<8 {
+      let speck = (row * 5 + column * 3) % 7 == 0
+      art[row * 48 + 8 + column] = if row < 3 { if speck { GRASS_DARK } else { GRASS_GREEN } } else { BROWN }
+      art[row * 48 + 16 + column] = if speck { BROWN_DARK } else { BROWN }
+      art[row * 48 + 24 + column] = if speck || row == 7 { GREY_DARK } else { GREY }
+      art[row * 48 + 32 + column] = if row < 2 { GRASS_GREEN } else if row < 5 { GREY } else { 0 }
+    }
+  }
+  art[3 * 48 + 40 + 3] = WHITE
+  art[3 * 48 + 40 + 4] = WHITE
+  art[4 * 48 + 40 + 3] = WHITE
+  art[4 * 48 + 40 + 4] = WHITE
+  art
+}
+
+/// The hero's two frames, 16×16 each: a red body with a white eye, his feet apart in the
+/// second. Transparent around him.
+let hero_art = pure () -> [512]u32 => {
+  var art: [512]u32 = #[0; 512]
+  for frame in 0..<2 {
+    for row in 2..<14 {
+      for column in 3..<13 { art[row * 32 + frame * 16 + column] = RED }
+    }
+    for row in 4..<7 {
+      for column in 8..<11 { art[row * 32 + frame * 16 + column] = WHITE }
+    }
+    let spread = frame * 2
+    for row in 14..<16 {
+      art[row * 32 + frame * 16 + 4 - spread] = RED
+      art[row * 32 + frame * 16 + 11 + spread] = RED
+    }
+  }
+  art
+}
+
+const GRASS_GREEN: u32 = 0xFF38B040
+const GRASS_DARK: u32 = 0xFF208030
+const BROWN: u32 = 0xFF8A5A30
+const BROWN_DARK: u32 = 0xFF6A4020
+const GREY: u32 = 0xFF8C8C94
+const GREY_DARK: u32 = 0xFF5C5C64
+const RED: u32 = 0xFFE03020
+const WHITE: u32 = 0xFFFFFFFF

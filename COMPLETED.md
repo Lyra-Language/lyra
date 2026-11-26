@@ -9,6 +9,41 @@ Newest first.
 
 ## Dated log
 
+### 11/26/26 — A camera on a planet; Vega's round maps
+
+Step 3 of Vega's round worlds, first half: `examples/planet` as a Vega project.
+
+- **The planet is the camera's** (`Camera.ring`), so Vega's generated scenes needed one line
+  each — the ring in the camera's literal, the turn in `scroll_maps` — and the starter game walks
+  round a planet unchanged. Entities stay in the unrolled map; `follow` and `shown` map them, and
+  `std.game.art` draws each turned by the ground under it.
+- **A round map is a field (`ring_radius`), not a `MapGrid`**: it is a square grid bent, and a
+  new grid would have turned its tile collision off (`plain_grid`).
+- **A planet scene's level is the planet** (`level_of`): the stars, sharing the ground's tile
+  set and so solid, were chosen first and the hero fell into space.
+- **`sees` unturned is exactly what it was**: the turned cover's spare pixel would have started
+  a path waiting to be seen a pixel early and moved hero-modern's scripted verdicts.
+- **A check's command ran on the project it then compared**: `applied` shares the project's
+  arrays, so `SetMapRound(0, 100)` on `p` changed `p` (`clone_project` first).
+
+### 11/25/26 — Ring planes: a map bent round a planet
+
+Step 2 of Vega's round worlds: `std.game.ring` and `planes.set_ring`.
+
+- **The game lives in the unrolled map.** Every column is the same angle, so moving,
+  landing, jumping and collision are the flat level's, unchanged; only drawing bends it.
+  The cost is that tiles are square at one radius (`Ring.surface`), wider above it and
+  pinched towards the core. Rings of differing column counts were left for later.
+- **Wrapping is a trailing `wraps` on the map functions**, not a new map type: `covered`
+  stops clamping columns and a cell is read at its column mod the width, placed past the
+  edge where it shows. An entity's `x` is brought back round after its move, and its
+  `was_x` moved by the same amount, so it slides on between updates rather than across the
+  map. Every existing call keeps its default.
+- **A tile is two textured triangles** (`SDL_RenderGeometry`), its arcs straight edges:
+  the bulge is under a pixel at a planet's sizes. The art is mapped affinely per triangle,
+  so a tile near the core, much narrower inside than out, shears along its diagonal.
+- **`Plane` passed `ref` through the screen**: the ring took it past W031's size.
+
 ### 11/25/26 — `std.game`'s camera turns and zooms
 
 The first step towards a game on round worlds (Vega's todo, Round worlds): `Camera.angle` and

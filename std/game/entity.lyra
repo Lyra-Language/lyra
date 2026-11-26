@@ -305,7 +305,8 @@ impl Entity {
     starts: ref [M]u32,
     shapes: ref [K]Collider,
     kept_in: bool = true,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> void =>
     self.move_in_with(
       cells,
@@ -316,7 +317,8 @@ impl Entity {
       NO_BANDS,
       NO_MAP_SHAPES,
       kept_in,
-      tile_size
+      tile_size,
+      wraps
     )
 
   /// [move_in], stopped too by the map's own colliders — shapes drawn on the map itself, in
@@ -326,6 +328,10 @@ impl Entity {
   /// **A one-way collider** (a tile's or the map's) stops only the vertical move, and only
   /// coming down onto it from clear above: an entity stands on it, and jumps up through it or
   /// walks across it.
+  ///
+  /// **A map that `wraps`** (a planet's, `std.game.ring`) has no left or right edge: an
+  /// entity walking off one comes in at the other, its `x` brought back into the map — and
+  /// where it was the update before with it, so it slides on rather than across the map.
   pub let move_in_with<const N: i64, const M: i64, const K: i64, const B: i64, const P: i64> = (
     self: mut,
     cells: ref [N]u32,
@@ -336,7 +342,8 @@ impl Entity {
     bands: ref [B]u32,
     map_shapes: ref [P]Collider,
     kept_in: bool = true,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> void => {
     self.was_x = self.fx
     self.was_y = self.fy
@@ -358,7 +365,7 @@ impl Entity {
       shapes,
       bands,
       map_shapes,
-      tile_size
+      tile_size, wraps
     ) {
       self.hit_mirrored = self.mirrored
     }
@@ -376,14 +383,14 @@ impl Entity {
       shapes,
       bands,
       map_shapes,
-      tile_size
+      tile_size, wraps
     ) {
       self.hit_scale = self.scale
     }
     // An axis not moving is not tested.
     if nonzero(self.vx) {
       let wanted = self.fx + self.vx
-      let edged = !open && (wanted < 0.0 || wanted > right)
+      let edged = !open && !wraps && (wanted < 0.0 || wanted > right)
       let nx = if edged { wanted.clamp(0.0, right) } else { wanted }
       if self.kind.hits_tiles(
         nx,
@@ -398,13 +405,20 @@ impl Entity {
         shapes,
         bands,
         map_shapes,
-        tile_size
+        tile_size, wraps
       ) {
         self.vx = 0.0
       } else {
         // At the map's edge it stops, as at a wall.
         if edged { self.vx = 0.0 }
         self.fx = nx
+        // Round a map that wraps: back into it, where it was moved the same way.
+        if wraps {
+          let around = f32(width) * tile_size
+          let into = nx - around * f32((nx / around).floor())
+          self.was_x += into - nx
+          self.fx = into
+        }
       }
     }
     // On a floor only if this update's fall is stopped.
@@ -426,7 +440,7 @@ impl Entity {
         shapes,
         bands,
         map_shapes,
-        tile_size
+        tile_size, wraps
       ) {
         if self.vy > 0.0 { self.on_floor = true }
         self.vy = 0.0
@@ -571,7 +585,8 @@ impl Entity {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Collider,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool =>
     self.in_map_with(
       cells,
@@ -581,7 +596,8 @@ impl Entity {
       shapes,
       NO_BANDS,
       NO_MAP_SHAPES,
-      tile_size
+      tile_size,
+      wraps
     )
 
   /// [in_map], the map's own colliders counted too, as [move_in_with] takes them.
@@ -594,7 +610,8 @@ impl Entity {
     shapes: ref [K]Collider,
     bands: ref [B]u32,
     map_shapes: ref [P]Collider,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool =>
     self.kind.hits_tiles(
       self.fx,
@@ -609,7 +626,7 @@ impl Entity {
       shapes,
       bands,
       map_shapes,
-      tile_size
+      tile_size, wraps
     )
 
   /// Its colliders' shapes `table`'s row `row`.
@@ -939,7 +956,8 @@ impl EntityKind {
     shapes: ref [K]Collider,
     bands: ref [B]u32,
     map_shapes: ref [P]Collider,
-    tile_size: f32 = TILE
+    tile_size: f32 = TILE,
+    wraps: bool = false
   ) -> bool => {
     // Tiles that carry no shapes — a map whose collision is its own — are not walked.
     let tiled = starts[starts.len() - 1] != 0
@@ -954,7 +972,8 @@ impl EntityKind {
         first_tile,
         starts,
         shapes,
-        tile_size
+        tile_size,
+        wraps
       ) {
         return true
       }

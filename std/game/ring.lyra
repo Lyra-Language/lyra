@@ -1,0 +1,126 @@
+module std.game.ring
+//! A round world — a small planet — and its map bent round it: what a modern game walks all the
+//! way round. The map is an ordinary one, its columns going round the planet clockwise from the
+//! top and its rows down towards the core, so a game moves, collides and lands in the map as it
+//! would on a flat level (**the unrolled map**), and only drawing bends it.
+//!
+//! ```
+//! import std.game.ring.{ Ring }
+//!
+//! const WORLD: Ring = Ring { x: 400.0, y: 400.0, radius: 160.0, columns: 126 }
+//! planes.write_plane(planes.PLANE_B, MAP, 126)
+//! planes.set_ring(planes.PLANE_B, WORLD)        // drawn round the planet
+//! hero.move_in(MAP, 126, 0, STARTS, SHAPES, true, 8.0, true)   // in the map, wrapping
+//! let (wx, wy) = WORLD.world_at(hero.x() + 8.0, hero.y() + 8.0)   // where its middle is
+//! view.angle = -WORLD.angle_at(hero.x() + 8.0)                     // its ground below it
+//! ```
+//!
+//! **A point of the unrolled map** — `x` along, `y` down from the map's top — is on the circle
+//! of radius `radius - y` about the planet's middle, at `x`'s share of the way round
+//! ([world_at], [angle_at]); [unrolled_at] is the way back, for what flies in from space.
+//! **Every column is the same angle**, so a tile is its size at the radius where the map's
+//! width round makes a circle ([surface]), wider above it and narrower below — the core's
+//! tiles pinched. A map whose width round is `2π × radius` over its tile size is its own size
+//! at the top.
+//!
+//! **What stands on the planet is drawn turned to it**: [placed] takes a sprite placed in the
+//! unrolled map and answers it in the world, its middle where [world_at] puts it and turned by
+//! [angle_at] — what a camera that turns ([std.game.camera]'s `angle`) turns back upright.
+
+import std.game.sprites.{ Sprite }
+
+/// A planet and its map: its middle in the world, the radius of the map's top edge, the map's
+/// columns round it and its tiles' size, in pixels.
+pub struct Ring {
+  x: f32,
+  y: f32,
+  radius: f32,
+  columns: i64,
+  tile_size: f32 = 8.0,
+}
+
+/// A whole turn, in degrees and in radians.
+pub const TURN_DEGREES: f32 = 360.0
+pub const TURN_RADIANS: f32 = 6.2831853
+
+impl Ring {
+  /// How far round the planet is in the unrolled map: its width, in pixels. A walk this far
+  /// comes back where it began.
+  pub let around = pure (self) -> f32 => f32(self.columns) * self.tile_size
+
+  /// The radius where the unrolled map is its own size: its width round, over a whole turn —
+  /// the map's tiles are square there.
+  pub let surface = pure (self) -> f32 => self.around() / TURN_RADIANS
+
+  /// `x` of the unrolled map brought round into it, 0 up to [around]: past its right edge is
+  /// its left again.
+  pub let wrapped = pure (self, x: f32) -> f32 => {
+    let w = self.around()
+    if w <= 0.0 { return x }
+    x - w * f32((x / w).floor())
+  }
+
+  /// The way from `from` to `to` along the unrolled map, the shorter way round: below 0 to the
+  /// left.
+  pub let toward = pure (self, from: f32, to: f32) -> f32 => {
+    let w = self.around()
+    let d = self.wrapped(to - from)
+    if d > w / 2.0 { d - w } else { d }
+  }
+
+  /// How far round the planet `x` of the unrolled map is, in degrees clockwise from straight
+  /// up: what something standing there is turned, and a camera turned by minus it shows its
+  /// ground below it.
+  pub let angle_at = pure (self, x: f32) -> f32 => {
+    let w = self.around()
+    if w <= 0.0 { 0.0 } else { x / w * TURN_DEGREES }
+  }
+
+  /// The radius at `y` of the unrolled map: the map's top edge's, less `y`.
+  pub let radius_at = pure (self, y: f32) -> f32 => self.radius - y
+
+  /// Where (`x`, `y`) of the unrolled map is in the world.
+  pub let world_at = pure (self, x: f32, y: f32) -> (f32, f32) => {
+    let a = self.angle_at(x) * TURN_RADIANS / TURN_DEGREES
+    let r = self.radius_at(y)
+    (self.x + r * a.sin(), self.y - r * a.cos())
+  }
+
+  /// Where world position (`wx`, `wy`) is in the unrolled map — `x` wrapped into it, `y` below
+  /// 0 above the map's top edge: [world_at]'s way back.
+  pub let unrolled_at = pure (self, wx: f32, wy: f32) -> (f32, f32) => {
+    let dx = wx - self.x
+    let dy = wy - self.y
+    let r = (dx * dx + dy * dy).sqrt()
+    // Clockwise from straight up: atan2 of the across and the up.
+    let a = dx.atan2(-dy)
+    (self.wrapped(a / TURN_RADIANS * self.around()), self.radius - r)
+  }
+
+  /// The ring's way up at `x` of the unrolled map: the unit step away from the planet's middle,
+  /// in the world.
+  pub let up_at = pure (self, x: f32) -> (f32, f32) => {
+    let a = self.angle_at(x) * TURN_RADIANS / TURN_DEGREES
+    (a.sin(), -a.cos())
+  }
+
+  /// `s`, placed in the unrolled map, as the screen shows it with the view's top-left at
+  /// (`view_x`, `view_y`) in the world: its middle where [world_at] puts the middle it had,
+  /// turned by [angle_at] there besides its own turn — and, sliding from where it was
+  /// (`came_from`), from where that was on the planet.
+  pub let placed = pure (self, s: Sprite, view_x: f32, view_y: f32) -> Sprite => {
+    let (cx, cy) = self.world_at(s.x + s.width / 2.0, s.y + s.height / 2.0)
+    var out = Sprite {
+      s |
+      x: cx - s.width / 2.0 - view_x,
+      y: cy - s.height / 2.0 - view_y,
+      angle: s.angle + self.angle_at(s.x + s.width / 2.0),
+    }
+    if s.was_there {
+      let (wx, wy) = self.world_at(s.was_x + s.width / 2.0, s.was_y + s.height / 2.0)
+      out.was_x = wx - s.width / 2.0 - view_x
+      out.was_y = wy - s.height / 2.0 - view_y
+    }
+    out
+  }
+}

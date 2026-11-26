@@ -882,6 +882,17 @@ of Markdown.
   the turned screen (`turned_cover`), the layers drawn shifted onto it — then drawn turned;
   the window plane and `fixed` sprites drawn upright after it; unturned, no stage at all
   (`TestRun_GameScreenTurnsTheWorld`, `examples/game/turner.lyra`);
+  **a plane may be bent round a planet** (`planes.set_ring`, `std.game.ring`'s `Ring`): its
+  columns round it clockwise from the top, its rows down to the core, every column the same
+  angle; drawn as two textured triangles a tile (`draw_ring`), culled by row and by cell; a
+  game moves, lands and collides in **the unrolled map**, the map functions' trailing `wraps`
+  (`collision.covered`, `Entity.move_in_with` bringing `x` and `was_x` back round), and only
+  drawing bends it (`Ring.world_at`/`unrolled_at`/`angle_at`/`placed`); **a camera may look at
+  a planet** (`Camera.ring`): `follow` takes the unrolled map's rectangle, finds it in the world
+  unclamped and turns so its ground is below it, `shown` places and turns what is drawn there
+  (`std.game.art`'s entity drawing asks it), and `sees` counts the turned screen's corners
+  (`TestRun_GameRingPlanesWrapRoundAPlanet`, `TestRun_GamePlanetPlaysItself`,
+  `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a
   pause while the app is away, and `--ppm` sampling the game's own pixels back out of the
