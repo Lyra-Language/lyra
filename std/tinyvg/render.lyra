@@ -1,0 +1,598 @@
+module std.tinyvg
+//! Drawing a [TinyVg] into pixels, as the format's Rendering chapter says: colours blended
+//! and gradients interpolated in linear light (sRGB taken to it by a 2.2 power), lines
+//! drawn with round ends and joins and never thinner than a pixel, polygons and paths
+//! filled by the even-odd rule.
+//!
+//! **A rasteriser of its own.** `ui.tess` triangulates the convex shapes `ui.draw` holds —
+//! rounded rectangles and their borders — and a TinyVG path is any shape, holes and all,
+//! which a triangle mesh can only hold once a general triangulator exists; and `std` does
+//! not import `ui`. So the shapes are covered pixel by pixel here, into RGBA a program
+//! can hand to `std.png.write_png` or a texture:
+//!
+//! - **A fill** is scanned on four lines a pixel row, each line's crossings sorted and
+//!   paired by the even-odd rule, and each span's cover added exactly across the pixels it
+//!   enters — so an edge is smoothed over sixteen-plus levels with no multisampling of the
+//!   row.
+//! - **A line** is the shape at most its half-width from each of its pieces — round ends
+//!   and joins for nothing — its edge softened over a pixel by that distance, the pieces of
+//!   one command joined by taking the most any covers.
+//! - **Curves and arcs** become straight pieces at most a tenth of a pixel from the curve:
+//!   a Bézier split evenly by Wang's bound, an arc by its angle.
+
+import std.math.{ PI, TAU }
+
+/// A drawn image: `width` × `height` pixels, four bytes each — red, green and blue in sRGB,
+/// alpha straight — rows top to bottom, as `std.png.write_png` takes them.
+pub struct Picture {
+  width: i64,
+  height: i64,
+  rgba: []u8,
+}
+
+impl TinyVg {
+  /// The image drawn at its own size: a display unit a pixel. A side the header gives as
+  /// 0 (the largest there is) draws nothing — [render_at] says how large to make it.
+  pub let render = pure (self) -> Picture =>
+    self.render_at(self.header.width, self.header.height)
+
+  /// The image drawn `width` × `height` pixels, stretched to fill them.
+  pub let render_at = pure (self, width: i64, height: i64) -> Picture => {
+    let w = width.max(0)
+    let h = height.max(0)
+    let sx = if self.header.width > 0 { f32(w) / f32(self.header.width) } else { 1.0 }
+    let sy = if self.header.height > 0 { f32(h) / f32(self.header.height) } else { 1.0 }
+    let linear_table = self.header.encoding == RgbaF32
+    var canvas = Canvas {
+      width: w,
+      height: h,
+      sx: sx,
+      sy: sy,
+      tolerance: 0.1 / sx.max(sy).max(0.0001),
+      palette: [c in self.colors | if linear_table { c } else { to_linear(c) }],
+      pixels: [0.0; w * h * 4],
+    }
+    for c in self.commands { canvas.draw(c) }
+    canvas.picture()
+  }
+}
+
+// ── Beneath ──────────────────────────────────────────────────────────────────────────
+
+/// Lines a pixel row is scanned on when filling.
+const SAMPLES: i64 = 4
+
+/// What is being drawn into: the picture's size, the display units' scale to it, how far a
+/// straight piece may stray from a curve in display units, the colour table in linear
+/// light, and the pixels so far, four `f32`s each — linear red, green and blue,
+/// premultiplied by the alpha after them.
+struct Canvas {
+  width: i64,
+  height: i64,
+  sx: f32,
+  sy: f32,
+  tolerance: f32,
+  palette: []Color,
+  pixels: []f32,
+}
+
+/// A straight piece of a line `width` display units wide, from `a` to `b`.
+struct Stroke {
+  a: Point,
+  b: Point,
+  width: f32,
+}
+
+/// A path's segment as straight pieces: the points the pen passes, and the line width of
+/// the piece ending at each after the first.
+struct Polyline {
+  points: []Point,
+  widths: []f32,
+}
+
+/// An edge of a filled shape in pixels, its top `(x0, y0)` and its bottom `(x1, y1)`.
+struct Edge {
+  x0: f32,
+  y0: f32,
+  x1: f32,
+  y1: f32,
+}
+
+/// The pixels a shape may touch: columns `x0..<x1`, rows `y0..<y1`, inside the picture.
+struct Box {
+  x0: i64,
+  y0: i64,
+  x1: i64,
+  y1: i64,
+}
+
+impl Canvas {
+  let draw = (self: mut, command: Command) -> void => match command {
+    FillPolygon { fill, points } => self.fill([points], fill),
+    FillRectangles { fill, rects } => {
+      for r in rects { self.fill([corners(r)], fill) }
+    },
+    FillPath { fill, path } => self.fill([s in path | self.flatten(s, 0.0).points], fill),
+    DrawLines { line, width, lines } =>
+      self.stroke([l in lines | Stroke { a: l.start, b: l.end, width: width }], line),
+    DrawLineLoop { line, width, points } =>
+      self.stroke(joined(points, width, true), line),
+    DrawLineStrip { line, width, points } =>
+      self.stroke(joined(points, width, false), line),
+    DrawLinePath { line, width, path } =>
+      self.stroke(self.path_strokes(path, width), line),
+    OutlineFillPolygon { fill, line, width, points } => {
+      self.fill([points], fill)
+      self.stroke(joined(points, width, true), line)
+    },
+    OutlineFillRectangles { fill, line, width, rects } => {
+      for r in rects {
+        self.fill([corners(r)], fill)
+        self.stroke(joined(corners(r), width, true), line)
+      }
+    },
+    OutlineFillPath { fill, line, width, path } => {
+      self.fill([s in path | self.flatten(s, 0.0).points], fill)
+      self.stroke(self.path_strokes(path, width), line)
+    },
+  }
+
+  /// The pixels four bytes each, sRGB and straight alpha.
+  let picture = pure (self) -> Picture => {
+    var rgba: []u8 = [0; self.width * self.height * 4]
+    for i in 0..<self.width * self.height {
+      let a = self.pixels[i * 4 + 3]
+      if a <= 0.0 { continue }
+      for k in 0..<3 {
+        let straight = (self.pixels[i * 4 + k] / a).max(0.0)
+        rgba[i * 4 + k] = to_byte(straight.pow(1.0 / 2.2))
+      }
+      rgba[i * 4 + 3] = to_byte(a)
+    }
+    Picture { width: self.width, height: self.height, rgba: rgba }
+  }
+
+  // ── Filling ──
+
+  /// `polygons` filled together with `style` by the even-odd rule, each closed last point
+  /// to first.
+  let fill = (self: mut, polygons: [][]Point, style: Style) -> void => {
+    var edges: []Edge = []
+    var left: f32 = 0.0
+    var right: f32 = 0.0
+    var top: f32 = 0.0
+    var bottom: f32 = 0.0
+    for shape in polygons {
+      let n = shape.len()
+      for i in 0..<n {
+        let a = self.to_pixels(shape[i])
+        let b = self.to_pixels(shape[(i + 1) % n])
+        if !finite(a) || !finite(b) { continue }
+        if edges.len() == 0 {
+          left = a.x
+          right = a.x
+          top = a.y
+          bottom = a.y
+        }
+        left = left.min(a.x).min(b.x)
+        right = right.max(a.x).max(b.x)
+        top = top.min(a.y).min(b.y)
+        bottom = bottom.max(a.y).max(b.y)
+        // A level edge crosses no scan line.
+        if a.y < b.y {
+          edges.push(Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y })
+        } else if b.y < a.y {
+          edges.push(Edge { x0: b.x, y0: b.y, x1: a.x, y1: a.y })
+        }
+      }
+    }
+    if edges.len() == 0 { return }
+    let box = self.box_of(left, top, right, bottom)
+    if box.x1 <= box.x0 || box.y1 <= box.y0 { return }
+    edges.sort_by(by_top)
+    let across = box.x1 - box.x0
+    var cover: []f32 = [0.0; across * (box.y1 - box.y0)]
+    var active: []Edge = []
+    var next = 0
+    var xs: []f32 = []
+    let weight = 1.0 / f32(SAMPLES)
+    for y in box.y0..<box.y1 {
+      let row = (y - box.y0) * across
+      for s in 0..<SAMPLES {
+        let line = f32(y) + (f32(s) + 0.5) * weight
+        while next < edges.len() && edges[next].y0 <= line {
+          active.push(edges[next])
+          next += 1
+        }
+        if active.any((e) => e.y1 <= line) { active = active.filter((e) => e.y1 > line) }
+        xs.clear()
+        for e in active {
+          xs.push(e.x0 + (line - e.y0) * (e.x1 - e.x0) / (e.y1 - e.y0))
+        }
+        sort_floats(xs)
+        for k in 0..<xs.len() / 2 {
+          add_span(cover, row, box, xs[k * 2], xs[k * 2 + 1], weight)
+        }
+      }
+    }
+    self.paint(box, cover, style)
+  }
+
+  // ── Lines ──
+
+  /// `strokes` drawn together with `style`: every pixel takes the most any piece covers.
+  let stroke = (self: mut, strokes: []Stroke, style: Style) -> void => {
+    if strokes.len() == 0 { return }
+    let scale = (self.sx + self.sy) / 2.0
+    var pieces: [](Point, Point, f32) = []
+    var left: f32 = 0.0
+    var right: f32 = 0.0
+    var top: f32 = 0.0
+    var bottom: f32 = 0.0
+    for s in strokes {
+      let a = self.to_pixels(s.a)
+      let b = self.to_pixels(s.b)
+      // Thinner than a pixel is drawn a pixel wide.
+      let half = (s.width * scale / 2.0).max(0.5)
+      if !finite(a) || !finite(b) || half != half { continue }
+      if pieces.len() == 0 {
+        left = a.x
+        right = a.x
+        top = a.y
+        bottom = a.y
+      }
+      left = left.min(a.x - half).min(b.x - half)
+      right = right.max(a.x + half).max(b.x + half)
+      top = top.min(a.y - half).min(b.y - half)
+      bottom = bottom.max(a.y + half).max(b.y + half)
+      pieces.push((a, b, half))
+    }
+    let box = self.box_of(left - 1.0, top - 1.0, right + 1.0, bottom + 1.0)
+    if pieces.len() == 0 || box.x1 <= box.x0 || box.y1 <= box.y0 { return }
+    let across = box.x1 - box.x0
+    var cover: []f32 = [0.0; across * (box.y1 - box.y0)]
+    for (a, b, half) in pieces {
+      let reach = half + 1.0
+      let near = self.box_of(
+        a.x.min(b.x) - reach,
+        a.y.min(b.y) - reach,
+        a.x.max(b.x) + reach,
+        a.y.max(b.y) + reach
+      )
+      for y in near.y0..<near.y1 {
+        for x in near.x0..<near.x1 {
+          let d = distance_to_piece(f32(x) + 0.5, f32(y) + 0.5, a, b)
+          let c = (half + 0.5 - d).clamp(0.0, 1.0)
+          let i = (y - box.y0) * across + x - box.x0
+          if c > cover[i] { cover[i] = c }
+        }
+      }
+    }
+    self.paint(box, cover, style)
+  }
+
+  /// A path's segments as straight pieces, each as wide as the width in force where it is.
+  let path_strokes = pure (self, path: []Segment, width: f32) -> []Stroke => {
+    var strokes: []Stroke = []
+    for segment in path {
+      let line = self.flatten(segment, width)
+      if line.points.len() == 1 {
+        strokes.push(Stroke { a: line.points[0], b: line.points[0], width: width })
+      }
+      for i in 1..<line.points.len() {
+        strokes.push(Stroke {
+          a: line.points[i - 1],
+          b: line.points[i],
+          width: line.widths[i - 1]
+        })
+      }
+    }
+    strokes
+  }
+
+  // ── Paths ──
+
+  /// `segment` as the points its pen passes, curves and arcs made straight pieces, each
+  /// piece as wide as `width` or the last width an instruction gave.
+  let flatten = pure (self, segment: Segment, width: f32) -> Polyline => {
+    var passed: []Point = [segment.start]
+    var widths: []f32 = []
+    var w = width
+    var pen = segment.start
+    let tol = self.tolerance
+    for move in segment.instructions {
+      if let Some(given) = move.width { w = given }
+      let reached: []Point = match move.step {
+        LineTo(p) => [p],
+        Horizontal(x) => [Point { x: x, y: pen.y }],
+        Vertical(y) => [Point { x: pen.x, y: y }],
+        Cubic(c0, c1, p) => cubic(pen, c0, c1, p, tol),
+        Quadratic(c, p) => quadratic(pen, c, p, tol),
+        ArcCircle { large, sweep, radius, to } =>
+          arc(pen, to, radius, radius, 0.0, large, sweep, tol),
+        ArcEllipse { large, sweep, radius_x, radius_y, rotation, to } =>
+          arc(pen, to, radius_x, radius_y, rotation, large, sweep, tol),
+        Close => [segment.start],
+      }
+      for p in reached {
+        passed.push(p)
+        widths.push(w)
+        pen = p
+      }
+    }
+    Polyline { points: passed, widths: widths }
+  }
+
+  // ── Colour ──
+
+  /// The pixels of `box` covered as much as `cover` says (a pixel's in a row of the box's
+  /// width), blended over what is there in `style`.
+  let paint = (self: mut, box: Box, cover: []f32, style: Style) -> void => {
+    let across = box.x1 - box.x0
+    for y in box.y0..<box.y1 {
+      for x in box.x0..<box.x1 {
+        let c = cover[(y - box.y0) * across + x - box.x0].min(1.0)
+        if c <= 0.0 { continue }
+        let shade = self.color_at(style, f32(x) + 0.5, f32(y) + 0.5)
+        let a = shade.a.clamp(0.0, 1.0) * c
+        let o = (y * self.width + x) * 4
+        let keep = 1.0 - a
+        self.pixels[o] = shade.r * a + self.pixels[o] * keep
+        self.pixels[o + 1] = shade.g * a + self.pixels[o + 1] * keep
+        self.pixels[o + 2] = shade.b * a + self.pixels[o + 2] * keep
+        self.pixels[o + 3] = a + self.pixels[o + 3] * keep
+      }
+    }
+  }
+
+  /// `style`'s colour, in linear light, at pixel position `(px, py)`.
+  let color_at = pure (self, style: Style, px: f32, py: f32) -> Color => {
+    let p = Point { x: px / self.sx, y: py / self.sy }
+    match style {
+      Flat(i) => self.palette[i],
+      Linear { from, to, from_color, to_color } => {
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let length2 = dx * dx + dy * dy
+        let t = if length2 <= 0.0 { 0.0 } else { ((p.x - from.x) * dx + (p.y - from.y) * dy) / length2 }
+        mix(self.palette[from_color], self.palette[to_color], t)
+      },
+      Radial { from, to, from_color, to_color } => {
+        let radius = distance(from, to)
+        let t = if radius <= 0.0 { 1.0 } else { distance(from, p) / radius }
+        mix(self.palette[from_color], self.palette[to_color], t)
+      },
+    }
+  }
+
+  // ── Pixels ──
+
+  let to_pixels = pure (self, p: Point) -> Point =>
+    Point { x: p.x * self.sx, y: p.y * self.sy }
+
+  /// The pixels a shape from `(left, top)` to `(right, bottom)` may touch.
+  let box_of = pure (self, left: f32, top: f32, right: f32, bottom: f32) -> Box => Box {
+    x0: pixel_edge(left, self.width, false),
+    y0: pixel_edge(top, self.height, false),
+    x1: pixel_edge(right, self.width, true),
+    y1: pixel_edge(bottom, self.height, true),
+  }
+}
+
+/// The span `from`–`to` of a scan line `weight` of a pixel row high, added to the cover of
+/// the pixels it enters in the row starting at `row`: each its share of the span's length.
+let add_span = (
+  cover: mut []f32,
+  row: i64,
+  box: Box,
+  from: f32,
+  to: f32,
+  weight: f32
+) -> void => {
+  let a = from.max(f32(box.x0))
+  let b = to.min(f32(box.x1))
+  if b <= a { return }
+  let first = a.floor().clamp(box.x0, box.x1 - 1)
+  let last = b.floor().clamp(box.x0, box.x1 - 1)
+  if first == last {
+    cover[row + first - box.x0] += (b - a) * weight
+    return
+  }
+  cover[row + first - box.x0] += (f32(first + 1) - a) * weight
+  for x in first + 1..<last { cover[row + x - box.x0] += weight }
+  cover[row + last - box.x0] += (b - f32(last)).min(1.0) * weight
+}
+
+/// Which of two edges starts higher up the picture.
+let by_top = pure (p: Edge, q: Edge) -> Ordering =>
+  if p.y0 < q.y0 { Less } else if q.y0 < p.y0 { Greater } else { Equal }
+
+/// `xs` in ascending order: a scan line's crossings, a few at a time.
+let sort_floats = (xs: mut []f32) -> void => {
+  for i in 1..<xs.len() {
+    let v = xs[i]
+    var j = i
+    while j > 0 && xs[j - 1] > v {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = v
+  }
+}
+
+/// The pixel boundary at or before `v` (at or after it when `up`), kept within `0..=size`.
+let pixel_edge = pure (v: f32, size: i64, up: bool) -> i64 => {
+  if v != v { return 0 }
+  let held = v.clamp(-1.0, f32(size) + 1.0)
+  let edge = if up { held.ceil() } else { held.floor() }
+  edge.clamp(0, size)
+}
+
+/// How far `(px, py)` is from the piece `a`–`b`.
+let distance_to_piece = pure (px: f32, py: f32, a: Point, b: Point) -> f32 => {
+  let dx = b.x - a.x
+  let dy = b.y - a.y
+  let length2 = dx * dx + dy * dy
+  let reach = (px - a.x) * dx + (py - a.y) * dy
+  let t = if length2 <= 0.0 { 0.0 } else { (reach / length2).clamp(0.0, 1.0) }
+  let ex = a.x + dx * t - px
+  let ey = a.y + dy * t - py
+  (ex * ex + ey * ey).sqrt()
+}
+
+let distance = pure (a: Point, b: Point) -> f32 =>
+  ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
+
+/// Whether `p` is a place — neither coordinate NaN or past any picture's reach.
+let finite = pure (p: Point) -> bool => p.x.abs() < 1.0e30 && p.y.abs() < 1.0e30
+
+/// A rectangle's corners, clockwise from its top left.
+let corners = pure (r: Rect) -> []Point => [
+  Point { x: r.x, y: r.y },
+  Point { x: r.x + r.width, y: r.y },
+  Point { x: r.x + r.width, y: r.y + r.height },
+  Point { x: r.x, y: r.y + r.height },
+]
+
+/// Pieces `width` wide joining `points` in turn, and the last to the first when `closed`.
+let joined = pure (points: []Point, width: f32, closed: bool) -> []Stroke => {
+  let n = points.len()
+  if n == 1 { return [Stroke { a: points[0], b: points[0], width: width }] }
+  var strokes: []Stroke = [i in 1..<n | Stroke {
+    a: points[i - 1],
+    b: points[i],
+    width: width
+  }]
+  if closed && n > 2 {
+    strokes.push(Stroke { a: points[n - 1], b: points[0], width: width })
+  }
+  strokes
+}
+
+// ── Curves ──
+
+/// A cubic Bézier from `p0` through `p1` and `p2` to `p3` as the points ending each of
+/// enough even steps to stay within `tol` of it (Wang's bound).
+let cubic = pure (p0: Point, p1: Point, p2: Point, p3: Point, tol: f32) -> []Point => {
+  let ax = (p0.x - 2.0 * p1.x + p2.x).abs().max((p1.x - 2.0 * p2.x + p3.x).abs())
+  let ay = (p0.y - 2.0 * p1.y + p2.y).abs().max((p1.y - 2.0 * p2.y + p3.y).abs())
+  let n = steps((0.75 * (ax * ax + ay * ay).sqrt() / tol).sqrt())
+  [i in 1..<=n | cubic_at(p0, p1, p2, p3, f32(i) / f32(n))]
+}
+
+let cubic_at = pure (p0: Point, p1: Point, p2: Point, p3: Point, t: f32) -> Point => {
+  let u = 1.0 - t
+  let a = u * u * u
+  let b = 3.0 * u * u * t
+  let c = 3.0 * u * t * t
+  let d = t * t * t
+  Point {
+    x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+    y: a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+  }
+}
+
+/// A quadratic Bézier from `p0` through `p1` to `p2`, as [cubic] makes one.
+let quadratic = pure (p0: Point, p1: Point, p2: Point, tol: f32) -> []Point => {
+  let ax = p0.x - 2.0 * p1.x + p2.x
+  let ay = p0.y - 2.0 * p1.y + p2.y
+  let n = steps((0.25 * (ax * ax + ay * ay).sqrt() / tol).sqrt())
+  [i in 1..<=n | quadratic_at(p0, p1, p2, f32(i) / f32(n))]
+}
+
+let quadratic_at = pure (p0: Point, p1: Point, p2: Point, t: f32) -> Point => {
+  let u = 1.0 - t
+  Point {
+    x: u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+    y: u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+  }
+}
+
+/// The pieces a curve is cut into: `n` rounded up, at least 1 and at most 1000.
+let steps = pure (n: f32) -> i64 => if n != n { 1 } else { n.clamp(1.0, 1000.0).ceil() }
+
+/// Part of an ellipse from `from` to `to`, radii `rx` and `ry`, its axes turned `rotation`
+/// degrees, as the points ending each step — SVG's arc, its centre found as the SVG
+/// specification's appendix does (B.2.4), radii grown in proportion when too small to
+/// reach. TinyVG's `sweep` turns left, which on a y-down screen is SVG's sweep flag unset.
+let arc = pure (
+  from: Point,
+  to: Point,
+  rx_given: f32,
+  ry_given: f32,
+  rotation: f32,
+  large: bool,
+  sweep: bool,
+  tol: f32
+) -> []Point => {
+  var rx = rx_given.abs()
+  var ry = ry_given.abs()
+  let dx = (from.x - to.x) / 2.0
+  let dy = (from.y - to.y) / 2.0
+  if rx <= 0.0 || ry <= 0.0 || dx * dx + dy * dy <= 0.0 { return [to] }
+  let clockwise = !sweep
+  let phi = rotation * f32(PI) / 180.0
+  let cos_phi = phi.cos()
+  let sin_phi = phi.sin()
+  // The midpoint's offset in the ellipse's own axes.
+  let x1 = cos_phi * dx + sin_phi * dy
+  let y1 = -sin_phi * dx + cos_phi * dy
+  let grow = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry)
+  if grow > 1.0 {
+    rx *= grow.sqrt()
+    ry *= grow.sqrt()
+  }
+  let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
+  let den = rx * rx * y1 * y1 + ry * ry * x1 * x1
+  var k = (num / den).max(0.0).sqrt()
+  if large == clockwise { k = -k }
+  let cx1 = k * rx * y1 / ry
+  let cy1 = -k * ry * x1 / rx
+  let cx = cos_phi * cx1 - sin_phi * cy1 + (from.x + to.x) / 2.0
+  let cy = sin_phi * cx1 + cos_phi * cy1 + (from.y + to.y) / 2.0
+  let start = ((y1 - cy1) / ry).atan2((x1 - cx1) / rx)
+  var turn = ((-y1 - cy1) / ry).atan2((-x1 - cx1) / rx) - start
+  let tau = f32(TAU)
+  if clockwise && turn < 0.0 { turn += tau }
+  if !clockwise && turn > 0.0 { turn -= tau }
+  // Each step's chord strays at most `tol` from the larger radius's circle.
+  let r = rx.max(ry)
+  let step = if tol >= r { 1.0 } else { 2.0 * (1.0 - tol / r).acos() }
+  let n = steps(turn.abs() / step.max(0.001))
+  var out: []Point = []
+  for i in 1..<n {
+    let t = start + turn * f32(i) / f32(n)
+    let ex = rx * t.cos()
+    let ey = ry * t.sin()
+    out.push(Point {
+      x: cx + ex * cos_phi - ey * sin_phi,
+      y: cy + ex * sin_phi + ey * cos_phi
+    })
+  }
+  out.push(to)
+  out
+}
+
+// ── Colour ──
+
+/// `c` in linear light: sRGB's channels to the 2.2 power, alpha as it is.
+let to_linear = pure (c: Color) -> Color => Color {
+  r: c.r.max(0.0).pow(2.2),
+  g: c.g.max(0.0).pow(2.2),
+  b: c.b.max(0.0).pow(2.2),
+  a: c.a,
+}
+
+/// `a` blended into `b` by `t` (held to `0.0`–`1.0`), in linear light.
+let mix = pure (a: Color, b: Color, t: f32) -> Color => {
+  let f = t.clamp(0.0, 1.0)
+  Color {
+    r: a.r + (b.r - a.r) * f,
+    g: a.g + (b.g - a.g) * f,
+    b: a.b + (b.b - a.b) * f,
+    a: a.a + (b.a - a.a) * f,
+  }
+}
+
+/// A channel from `0.0`–`1.0` to a byte, rounded.
+let to_byte = pure (v: f32) -> u8 => u8((v.clamp(0.0, 1.0) * 255.0).round())

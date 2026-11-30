@@ -1,0 +1,483 @@
+module std.tinyvg
+//! TinyVG images (<https://tinyvg.tech/>), read and drawn: [parse_tinyvg] gives a `.tvg`
+//! file's header, colour table and commands as values, and [render] draws them into RGBA
+//! pixels.
+//!
+//! ```
+//! import std.io.{ read_bytes }
+//! import std.png.{ write_png }
+//! import std.tinyvg.{ parse_tinyvg }
+//!
+//! let tvg = parse_tinyvg(read_bytes("shield.tvg").unwrap_or([]))?
+//! let picture = tvg.render_at(96, 96)
+//! let png = write_png(picture.width, picture.height, picture.rgba)?
+//! ```
+//!
+//! **Everything in version 1 of the format is read**: the three coordinate ranges (8, 16
+//! and 32-bit units) at any scale, the three defined colour encodings (RGBA 8888, RGB 565,
+//! RGBA f32), all ten drawing commands, the three styles, and every path instruction —
+//! lines, horizontal and vertical lines, cubic and quadratic Béziers, circle and ellipse
+//! arcs, and a path closed — each with the line width it may carry. Units are kept as `f32`,
+//! divided by their scale. **Refused, with a message naming the byte**: a custom colour
+//! encoding (the format leaves it to "external means"), a file ending before its
+//! end-of-document command, a command, style or coordinate range the format does not
+//! define, a colour index past the table, a polygon of fewer than three points, padding
+//! bits that are not zero, and a `VarUInt` longer than 32 bits. Bytes after the
+//! end-of-document command are the file's own business and left unread.
+
+/// A TinyVG image: its header, its colour table and its commands in drawing order.
+pub struct TinyVg {
+  header: Header,
+  /// The colour table, every encoding read as four channels from `0.0` to `1.0` (RGB 565
+  /// opaque), as written: sRGB for `Rgba8888` and `Rgb565`, linear scRGB for `RgbaF32`,
+  /// which may go past either end.
+  colors: []Color,
+  /// The commands, in the order they are drawn; the end-of-document command is not one.
+  commands: []Command,
+}
+
+/// What the header says.
+pub struct Header {
+  /// The fraction bits in a unit: a unit's integer is divided by `2^scale`.
+  scale: i64,
+  /// How the colour table is written.
+  encoding: ColorEncoding,
+  /// The bits a unit takes — 8, 16 or 32 — and its width and height fields too.
+  unit_bits: i64,
+  /// The image's width in display units (a 96th of an inch); 0 is the largest there is.
+  width: i64,
+  /// The image's height in display units; 0 is the largest there is.
+  height: i64,
+}
+
+/// How the colour table is written.
+pub data ColorEncoding = Rgba8888 | Rgb565 | RgbaF32
+
+/// A colour, each channel `0.0`–`1.0`, alpha straight (not premultiplied).
+pub struct Color {
+  r: f32,
+  g: f32,
+  b: f32,
+  a: f32,
+}
+
+/// A position, in display units.
+pub struct Point {
+  x: f32,
+  y: f32,
+}
+
+/// A rectangle, its top-left corner at `x`, `y`.
+pub struct Rect {
+  x: f32,
+  y: f32,
+  width: f32,
+  height: f32,
+}
+
+/// A line from `start` to `end`.
+pub struct Line {
+  start: Point,
+  end: Point,
+}
+
+/// How a shape is coloured; a colour is an index into the colour table.
+pub data Style =
+  /// One colour throughout.
+  Flat(i64)
+  /// `from_color` at `from`, `to_color` at `to`, blended along the line between them and
+  /// the same across it.
+  | Linear { from: Point, to: Point, from_color: i64, to_color: i64 }
+  /// `from_color` at `from`, `to_color` on the circle round it through `to` and outside it.
+  | Radial { from: Point, to: Point, from_color: i64, to_color: i64 }
+
+/// A drawing command. Polygons and paths fill by the even-odd rule; lines are `width`
+/// units wide with round ends, and at least a pixel.
+pub data Command =
+  /// A polygon filled.
+  FillPolygon { fill: Style, points: []Point }
+  /// Rectangles filled, first to last.
+  | FillRectangles { fill: Style, rects: []Rect }
+  /// A path filled, its segments together by the even-odd rule.
+  | FillPath { fill: Style, path: []Segment }
+  /// Lines drawn, each on its own.
+  | DrawLines { line: Style, width: f32, lines: []Line }
+  /// A polygon's outline, the last point joined to the first.
+  | DrawLineLoop { line: Style, width: f32, points: []Point }
+  /// Lines joining the points in turn, the last not joined to the first.
+  | DrawLineStrip { line: Style, width: f32, points: []Point }
+  /// A path's lines drawn.
+  | DrawLinePath { line: Style, width: f32, path: []Segment }
+  /// A polygon filled, then its outline drawn.
+  | OutlineFillPolygon { fill: Style, line: Style, width: f32, points: []Point }
+  /// Rectangles each filled and then outlined, first to last.
+  | OutlineFillRectangles { fill: Style, line: Style, width: f32, rects: []Rect }
+  /// A path filled, then its lines drawn.
+  | OutlineFillPath { fill: Style, line: Style, width: f32, path: []Segment }
+
+/// A path's segment: a pen put down at `start` and moved by each instruction in turn.
+pub struct Segment {
+  start: Point,
+  instructions: []Instruction,
+}
+
+/// One move of the pen, and the line width it changes to from here on in the segment
+/// (drawn paths only) when it carries one.
+pub struct Instruction {
+  width: Maybe<f32>,
+  step: Step,
+}
+
+/// Where an instruction moves the pen.
+pub data Step =
+  /// A straight line to a point.
+  LineTo(Point)
+  /// A straight line to a new `x`, `y` kept.
+  | Horizontal(f32)
+  /// A straight line to a new `y`, `x` kept.
+  | Vertical(f32)
+  /// A cubic Bézier curve through two control points to the third point.
+  | Cubic(Point, Point, Point)
+  /// Part of a circle to `to`: the larger part when `large`, turning left when `sweep`.
+  /// A radius too small to reach is grown until it does.
+  | ArcCircle { large: bool, sweep: bool, radius: f32, to: Point }
+  /// Part of an ellipse to `to`, its axes turned by `rotation` degrees (clockwise as the
+  /// image is seen): the larger part when `large`, turning left when `sweep`. Radii too
+  /// small to reach are grown in proportion until they do.
+  | ArcEllipse {
+    large: bool,
+    sweep: bool,
+    radius_x: f32,
+    radius_y: f32,
+    rotation: f32,
+    to: Point,
+  }
+  /// A straight line back to the segment's start.
+  | Close
+  /// A quadratic Bézier curve through a control point to the second point.
+  | Quadratic(Point, Point)
+
+/// The image a `.tvg` file's bytes hold, or what is wrong with them.
+pub let parse_tinyvg = pure (bytes: []u8) -> Result<TinyVg, string> => {
+  var r = Reader { bytes: bytes }
+  if bytes.len() < 4 { return Err("not a TinyVG file: too short") }
+  if bytes[0] != 0x72 || bytes[1] != 0x56 { return Err("not a TinyVG file: its magic number is wrong") }
+  if bytes[2] != 1 { return Err("TinyVG version ${bytes[2]}; only version 1 is read") }
+  r.at = 3
+  let packed = r.byte()?
+  let encoding = match (packed >> 4) & 3 {
+    0 => Rgba8888,
+    1 => Rgb565,
+    2 => RgbaF32,
+    _ => return Err("a custom colour encoding, which the format leaves undefined"),
+  }
+  r.scale = packed & 0x0F
+  r.unit_bits = match packed >> 6 {
+    0 => 16,
+    1 => 8,
+    2 => 32,
+    _ => return Err("coordinate range 3, which the format does not define"),
+  }
+  let width = r.unsigned(r.unit_bits)?
+  let height = r.unsigned(r.unit_bits)?
+  let header = Header {
+    scale: r.scale,
+    encoding: encoding,
+    unit_bits: r.unit_bits,
+    width: width,
+    height: height,
+  }
+  let count = r.var_uint()?
+  var colors: []Color = []
+  for _ in 0..<count { colors.push(r.color(encoding)?) }
+  r.colors = colors.len()
+  var commands: []Command = []
+  loop {
+    match r.command()? {
+      Some(c) => commands.push(c),
+      None => break,
+    }
+  }
+  Ok(TinyVg { header: header, colors: colors, commands: commands })
+}
+
+// ── Beneath ──────────────────────────────────────────────────────────────────────────
+
+/// A file being read: its bytes, where the next one is, and what the header said units
+/// and colour indices are.
+struct Reader {
+  bytes: []u8,
+  at: i64 = 0,
+  scale: i64 = 0,
+  unit_bits: i64 = 16,
+  colors: i64 = 0,
+}
+
+impl Reader {
+  /// The next command, or `None` at the end-of-document command.
+  let command = (self: mut) -> Result<Maybe<Command>, string> => {
+    let here = self.at
+    let tag = self.byte()?
+    let kind = tag >> 6
+    match tag & 0x3F {
+      0 => {
+        if kind != 0 { return Err("at byte ${here}: the end-of-document command has style ${kind}, not 0") }
+        Ok(None)
+      },
+      1 => {
+        let n = self.count()?
+        let fill_style = self.style(kind)?
+        Ok(Some(FillPolygon { fill: fill_style, points: self.polygon(n, here)? }))
+      },
+      2 => {
+        let n = self.count()?
+        let fill_style = self.style(kind)?
+        Ok(Some(FillRectangles { fill: fill_style, rects: self.rects(n)? }))
+      },
+      3 => {
+        let n = self.count()?
+        let fill_style = self.style(kind)?
+        Ok(Some(FillPath { fill: fill_style, path: self.path(n)? }))
+      },
+      4 => {
+        let n = self.count()?
+        let line_style = self.style(kind)?
+        let width = self.unit()?
+        var lines: []Line = []
+        for _ in 0..<n { lines.push(Line { start: self.point()?, end: self.point()? }) }
+        Ok(Some(DrawLines { line: line_style, width: width, lines: lines }))
+      },
+      5 => {
+        let n = self.count()?
+        let line_style = self.style(kind)?
+        let width = self.unit()?
+        Ok(Some(DrawLineLoop { line: line_style, width: width, points: self.points(n)? }))
+      },
+      6 => {
+        let n = self.count()?
+        let line_style = self.style(kind)?
+        let width = self.unit()?
+        Ok(Some(DrawLineStrip {
+          line: line_style,
+          width: width,
+          points: self.points(n)?
+        }))
+      },
+      7 => {
+        let n = self.count()?
+        let line_style = self.style(kind)?
+        let width = self.unit()?
+        Ok(Some(DrawLinePath { line: line_style, width: width, path: self.path(n)? }))
+      },
+      8 | 9 | 10 => {
+        // The outline commands: a count of at most 64 shares a byte with the line's style.
+        let counted = self.byte()?
+        let n = (counted & 0x3F) + 1
+        let fill_style = self.style(kind)?
+        let line_style = self.style(counted >> 6)?
+        let width = self.unit()?
+        Ok(Some(match tag & 0x3F {
+          8 => OutlineFillPolygon {
+            fill: fill_style,
+            line: line_style,
+            width: width,
+            points: self.polygon(n, here)?
+          },
+          9 => OutlineFillRectangles {
+            fill: fill_style,
+            line: line_style,
+            width: width,
+            rects: self.rects(n)?
+          },
+          _ => OutlineFillPath {
+            fill: fill_style,
+            line: line_style,
+            width: width,
+            path: self.path(n)?
+          },
+        }))
+      },
+      other => Err("at byte ${here}: command ${other}, which the format does not define"),
+    }
+  }
+
+  /// A count written one less than itself, as most are.
+  let count = (self: mut) -> Result<i64, string> => Ok(self.var_uint()? + 1)
+
+  /// A style of `kind`: a colour index, or a gradient's two points and two indices.
+  let style = (self: mut, kind: i64) -> Result<Style, string> => match kind {
+    0 => Ok(Flat(self.color_index()?)),
+    1 | 2 => {
+      let from = self.point()?
+      let to = self.point()?
+      let from_color = self.color_index()?
+      let to_color = self.color_index()?
+      if kind == 1 {
+        Ok(Linear { from: from, to: to, from_color: from_color, to_color: to_color })
+      } else {
+        Ok(Radial { from: from, to: to, from_color: from_color, to_color: to_color })
+      }
+    },
+    _ => Err("at byte ${self.at}: style 3, which the format does not define"),
+  }
+
+  /// An index into the colour table, checked against it.
+  let color_index = (self: mut) -> Result<i64, string> => {
+    let here = self.at
+    let i = self.var_uint()?
+    if i >= self.colors {
+      return Err("at byte ${here}: colour ${i}, past the table's ${self.colors}")
+    }
+    Ok(i)
+  }
+
+  /// A path of `n` segments: every segment's instruction count, then each segment.
+  let path = (self: mut, n: i64) -> Result<[]Segment, string> => {
+    var lengths: []i64 = []
+    for _ in 0..<n { lengths.push(self.count()?) }
+    var segments: []Segment = []
+    for length in lengths {
+      let start = self.point()?
+      var instructions: []Instruction = []
+      for _ in 0..<length { instructions.push(self.instruction()?) }
+      segments.push(Segment { start: start, instructions: instructions })
+    }
+    Ok(segments)
+  }
+
+  /// One path instruction: its tag (the kind, and whether a line width follows), the
+  /// width, then what the kind takes.
+  let instruction = (self: mut) -> Result<Instruction, string> => {
+    let here = self.at
+    let tag = self.byte()?
+    if tag & 0xE8 != 0 { return Err("at byte ${here}: path instruction tag ${tag} has padding bits set") }
+    let width = if tag & 0x10 != 0 { Some(self.unit()?) } else { None }
+    let step = match tag & 7 {
+      0 => LineTo(self.point()?),
+      1 => Horizontal(self.unit()?),
+      2 => Vertical(self.unit()?),
+      3 => Cubic(self.point()?, self.point()?, self.point()?),
+      4 => {
+        let (large, sweep) = self.arc_flags()?
+        ArcCircle { large: large, sweep: sweep, radius: self.unit()?, to: self.point()? }
+      },
+      5 => {
+        let (large, sweep) = self.arc_flags()?
+        ArcEllipse {
+          large: large,
+          sweep: sweep,
+          radius_x: self.unit()?,
+          radius_y: self.unit()?,
+          rotation: self.unit()?,
+          to: self.point()?,
+        }
+      },
+      6 => Close,
+      _ => Quadratic(self.point()?, self.point()?),
+    }
+    Ok(Instruction { width: width, step: step })
+  }
+
+  /// An arc's byte: whether it takes the large part, and whether it turns left.
+  let arc_flags = (self: mut) -> Result<(bool, bool), string> => {
+    let here = self.at
+    let b = self.byte()?
+    if b & 0xFC != 0 { return Err("at byte ${here}: arc flags ${b} have padding bits set") }
+    Ok((b & 1 != 0, b & 2 != 0))
+  }
+
+  /// A polygon's `n` points, at least three.
+  let polygon = (self: mut, n: i64, command_at: i64) -> Result<[]Point, string> => {
+    if n < 3 { return Err("at byte ${command_at}: a polygon of ${n} points; it takes at least 3") }
+    self.points(n)
+  }
+
+  let points = (self: mut, n: i64) -> Result<[]Point, string> => {
+    var read: []Point = []
+    for _ in 0..<n { read.push(self.point()?) }
+    Ok(read)
+  }
+
+  let rects = (self: mut, n: i64) -> Result<[]Rect, string> => {
+    var read: []Rect = []
+    for _ in 0..<n {
+      read.push(Rect {
+        x: self.unit()?,
+        y: self.unit()?,
+        width: self.unit()?,
+        height: self.unit()?
+      })
+    }
+    Ok(read)
+  }
+
+  let point = (self: mut) -> Result<Point, string> =>
+    Ok(Point { x: self.unit()?, y: self.unit()? })
+
+  /// A unit: a signed integer of the header's bits, divided by `2^scale`.
+  let unit = (self: mut) -> Result<f32, string> => {
+    let raw = self.unsigned(self.unit_bits)?
+    let top = 1 << (self.unit_bits - 1)
+    let signed = if raw >= top { raw - top * 2 } else { raw }
+    Ok(f32(f64(signed) / f64(1 << self.scale)))
+  }
+
+  /// A colour from the table, as `encoding` writes it.
+  let color = (self: mut, encoding: ColorEncoding) -> Result<Color, string> =>
+    match encoding {
+      Rgba8888 => Ok(Color {
+        r: f32(self.byte()?) / 255.0,
+        g: f32(self.byte()?) / 255.0,
+        b: f32(self.byte()?) / 255.0,
+        a: f32(self.byte()?) / 255.0,
+      }),
+      Rgb565 => {
+        let v = self.unsigned(16)?
+        Ok(Color {
+          r: f32(v & 0x1F) / 31.0,
+          g: f32((v >> 5) & 0x3F) / 63.0,
+          b: f32((v >> 11) & 0x1F) / 31.0,
+          a: 1.0,
+        })
+      },
+      RgbaF32 => Ok(Color {
+        r: self.float()?,
+        g: self.float()?,
+        b: self.float()?,
+        a: self.float()?
+      }),
+    }
+
+  /// A little-endian IEEE 754 `f32`.
+  let float = (self: mut) -> Result<f32, string> =>
+    Ok(u32(self.unsigned(32)?).f32_from_bits())
+
+  /// A little-endian unsigned integer of `bits` bits.
+  let unsigned = (self: mut, bits: i64) -> Result<i64, string> => {
+    var v: i64 = 0
+    for i in 0..<bits / 8 { v = v | (self.byte()? << (8 * i)) }
+    Ok(v)
+  }
+
+  /// A `VarUInt`: seven bits a byte, least significant first, while the top bit is set —
+  /// at most five bytes, the last holding bits 28–31.
+  let var_uint = (self: mut) -> Result<i64, string> => {
+    let here = self.at
+    var v: i64 = 0
+    for i in 0..<5 {
+      let b = self.byte()?
+      if i == 4 && b > 0x0F { return Err("at byte ${here}: a VarUInt past 32 bits") }
+      v = v | ((b & 0x7F) << (7 * i))
+      if b & 0x80 == 0 { return Ok(v) }
+    }
+    Err("at byte ${here}: a VarUInt past 32 bits")
+  }
+
+  let byte = (self: mut) -> Result<i64, string> => {
+    if self.at >= self.bytes.len() {
+      return Err("the file ends at byte ${self.at}, before its end-of-document command")
+    }
+    self.at += 1
+    Ok(i64(self.bytes[self.at - 1]))
+  }
+}

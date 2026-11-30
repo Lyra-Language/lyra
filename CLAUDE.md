@@ -990,7 +990,12 @@ of Markdown.
   against Go's `encoding/base64`), `std/xml.lyra` (read, and printed indented by `pretty_print`; reading tested against Go's
   `encoding/xml` in `cmd/lyrac/xml_test.go`), `std/svg/` (in progress: the tree of
   `<svg>`, `rect`, `circle`, `path` data, others kept by name; `cmd/lyrac/svg_test.go`, with
-  resvg's `simple-case.svg` when `tools/resvg-tests.sh` has fetched it), `std/zip.lyra`, `std/sevenzip.lyra` (its test archives
+  resvg's `simple-case.svg` when `tools/resvg-tests.sh` has fetched it), `std/tinyvg/` (TinyVG
+  read into a value, `parse.lyra`, its text form `.tvgt` into the same value, `text.lyra`, and
+  drawn into RGBA by a rasteriser of its own, `render.lyra` — scanned fills by the even-odd
+  rule, lines by distance, in linear light — since `ui.tess` holds only convex shapes and `std`
+  does not import `ui`; `cmd/lyrac/tinyvg_test.go` builds each file byte by byte, and plays
+  `examples/ui/tinyvg.lyra`, a viewer, headless), `std/zip.lyra`, `std/sevenzip.lyra` (its test archives
   are `pkg/backend/llvm/testdata/sevenzip/`, made by the `make.sh` beside them),
   `std/rar.lyra` (RAR 5; `testdata/rar5/`, libarchive's archives and hand-built filter ones —
   its README says where each came from; never unRAR's code, whose licence forbids it).

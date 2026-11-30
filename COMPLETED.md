@@ -9,6 +9,52 @@ Newest first.
 
 ## Dated log
 
+### 11/30/26 — TinyVG read and drawn: `std.tinyvg`
+
+`parse_tinyvg` reads a `.tvg` file into its header, colour table and commands, and
+`render`/`render_at` draw it into RGBA. All six of the specification site's example files
+parse, and drawn at their own size match its reference PNGs but for anti-aliased edges (the
+tiger's mean difference under two levels a pixel).
+
+- **A rasteriser of its own, not `ui.tess`.** The tessellator holds rounded rectangles, which
+  are convex; a TinyVG path is any shape with holes, which a mesh can take only after a
+  general triangulator, and `std` does not import `ui`. Fills are scanned on four lines a pixel
+  row, crossings paired by the even-odd rule and each span's cover added exactly across the
+  row; lines are the distance to each piece against the half-width, which gives the round
+  ends and joins the format asks for with no geometry, a command's pieces joined by the most
+  any covers. The GPU's way is still `ui` paths (todo.md, GUI).
+- **Linear light, as the Rendering chapter says** — colours and gradients taken to it by a
+  2.2 power and the canvas kept premultiplied in it. Measured against the reference PNGs it
+  halves the difference that sRGB blending leaves (tiger 1.7 against 3.8 levels a pixel).
+  The reference renderer supersamples 4 × 4 at offsets an eighth of a pixel from the pixel's
+  middle, which is why its edges differ from these; interiors agree.
+- **What the specification text leaves to its example files**: an instruction's line-width
+  flag is bit 4, as the table says (the prose example's `0x84` would be bit 7), a `sweep`
+  arc turns left, which on a y-down screen is SVG's sweep flag *unset*, and an ellipse's
+  rotation is SVG's. Every example draws ellipse arcs, and all six agree with their PNGs.
+  An RGBA f32 table is scRGB, so linear already, and is not taken to it again.
+- **Tests that fail when the code is broken**: `tinyvg_test.go` builds each file byte by
+  byte (a writer in Go), prints the parsed value in full, and samples pixels away from
+  anti-aliased edges, gradient values computed in Go from the specification's formula. Thirty-one
+  mutations of the parser and renderer — even-odd, caps, the pixel minimum, a loop's closing
+  line, a width changed mid-path, the outline commands' order, sweep, large, radii grown,
+  rotation, both Béziers, linear light in and out, f32's table, blending, scale, the
+  tag's and arc's padding, the outline count's style, `VarUInt`'s fifth byte — each fail a
+  test; the first try missed linear light in the palette, as pure red and blue are the same
+  either way, so a grey and an f32 colour joined the samples.
+- **The text form, `.tvgt`, reads to the same value** (`parse_tinyvg_text`): every number is
+  rounded as the binary would store it, so a text file and its binary twin compare equal. Of
+  the site's six `.tvgt` files four do; the other two differ by one step of their scale in
+  three coordinates and one colour, because the site's text files are dumps written to three
+  to five decimals (`149.823` at 1/64, `0.1` for 25/255) — the binary is the original.
+- **A viewer, `examples/ui/tinyvg.lyra`**: either form opened from File ▸ Open…, a drop or the
+  command line, fitted or zoomed, panned, over a checkerboard. Its picture is a
+  `PictureSource` whose pixels are `made` at the size shown in real pixels, its revision moved
+  by the file and that size, so it is sharp at any zoom and on a Retina screen and is rendered
+  again only when one of them changes. `TestRun_UiTinyVgViewer` plays it headless — drop,
+  drag, zoom by key and wheel, fit, actual size, a file that is not TinyVG — and eight
+  mutations of the viewer each fail it.
+
 ### 11/29/26 — Vega's build with nothing changed, 42 s to 17.3 s
 
 Measured on a frozen copy of Vega and `std` with a CPU profile (a scratch `lyrac` built

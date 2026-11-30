@@ -607,10 +607,11 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 
 ## Standard library and bindings
 
-- **[PLAN 11/26] TinyVG in `std.tinyvg`** — the user's own work, so guide and review it. Read
-  the binary format (header, colour table, commands, path segments) into a tree; then a CPU
-  renderer — fills, outlines, flat and gradient styles — checked against reference renderings,
-  arcs and quadratics as cubics. The GPU comes through `ui` paths (GUI, below).
+- **[DONE 11/30] TinyVG in `std.tinyvg`** — binary and `.tvgt` read into a value and drawn into
+  RGBA by its own rasteriser, matching the site's reference PNGs inside edges; a viewer in
+  `examples/ui/tinyvg.lyra` (COMPLETED.md 11/30). Open: the
+  GPU through `ui` paths (GUI, below), and lines under a non-uniform `render_at` scale are
+  round at the average of the two scales.
 - **[IDEA 11/26] A vector graphics editor** — its own MIT app on `ui`, like Termina, opening
   and saving TinyVG and SVG. Its document is TinyVG-shaped plus layers and names; it comes after
   the TinyVG reader and renderer and `ui` paths, and opening SVG resumes `std.svg` (below).

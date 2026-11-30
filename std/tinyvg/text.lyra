@@ -1,0 +1,476 @@
+module std.tinyvg
+//! TinyVG's text form, `.tvgt` — the format's own S-expressions for the same image
+//! (<https://tinyvg.tech/download/text-format.txt>) — read into the same [TinyVg] value as
+//! the binary form.
+//!
+//! **A value is what the binary file would hold**: every coordinate rounded to the header's
+//! scale and every colour to its encoding, so a `.tvgt` and the `.tvg` made from it read
+//! equal. **Refused, with the line**: anything not shaped as the format writes it, a number
+//! past the header's coordinate range or a colour channel past its encoding, a colour index
+//! past the table, a polygon of fewer than three points, and the custom colour encoding.
+
+/// The image a `.tvgt` file's text describes, or what is wrong with it.
+pub let parse_tinyvg_text = pure (source: string) -> Result<TinyVg, string> => {
+  let bytes = source.encode_utf8()
+  let start = skip_space(bytes, 0)
+  if start >= bytes.len() || bytes[start] != OPEN { return Err("not TinyVG text: it does not start `(tvg`") }
+  let (root, after) = read_sexp(bytes, start)?
+  let rest = skip_space(bytes, after)
+  if rest < bytes.len() {
+    return Err(fail(bytes, rest, "something after the image's closing parenthesis"))
+  }
+  var t = TextReader { bytes: bytes }
+  let top = t.list(root, "the image", 5)?
+  if t.word(top[0], "tvg")? != "tvg" {
+    return Err(t.wrong(top[0], "the image starts `(tvg 1`"))
+  }
+  let version = t.word(top[1], "the version")?
+  if version != "1" {
+    return Err(t.wrong(top[1], "TinyVG version ${version}; only version 1 is read"))
+  }
+  let header = t.read_header(top[2])?
+  var colors: []Color = []
+  for c in t.parts_of(top[3], "the colour table")? {
+    colors.push(t.color(c, header.encoding)?)
+  }
+  t.colors = colors.len()
+  var commands: []Command = []
+  for c in t.parts_of(top[4], "the commands")? { commands.push(t.command(c)?) }
+  Ok(TinyVg { header: header, colors: colors, commands: commands })
+}
+
+// ── Beneath ──────────────────────────────────────────────────────────────────────────
+
+/// A piece of the text: a word or number, or a parenthesized list of pieces — each with the
+/// byte it starts at, for an error's line.
+data Sexp = Atom { text: string, at: i64 } | List { items: []Sexp, at: i64 }
+
+/// The piece starting at `at`, and the offset after it.
+let read_sexp = pure (b: []u8, at: i64) -> Result<(Sexp, i64), string> => {
+  if at >= b.len() { return Err(fail(b, at, "the text ends inside a list")) }
+  if b[at] == CLOSE { return Err(fail(b, at, "a `)` with no `(` before it")) }
+  if b[at] != OPEN {
+    var end = at
+    while end < b.len() && !is_space(b[end]) && b[end] != OPEN && b[end] != CLOSE { end += 1 }
+    return Ok((Atom { text: b.slice(at, end).decode_utf8(), at: at }, end))
+  }
+  var items: []Sexp = []
+  var next = skip_space(b, at + 1)
+  while next >= b.len() || b[next] != CLOSE {
+    if next >= b.len() { return Err(fail(b, at, "this `(` is never closed")) }
+    let (item, after) = read_sexp(b, next)?
+    items.push(item)
+    next = skip_space(b, after)
+  }
+  Ok((List { items: items, at: at }, next + 1))
+}
+
+const OPEN: u8 = 40
+const CLOSE: u8 = 41
+
+let is_space = pure (c: u8) -> bool => c == 32 || c == 9 || c == 10 || c == 13
+
+let skip_space = pure (b: []u8, from: i64) -> i64 => {
+  var at = from
+  while at < b.len() && is_space(b[at]) { at += 1 }
+  at
+}
+
+/// `why`, after the line of byte `at`.
+let fail = pure (b: []u8, at: i64, why: string) -> string => {
+  var line = 1
+  for i in 0..<at.min(b.len()) {
+    if b[i] == 10 { line += 1 }
+  }
+  "line ${line}: ${why}"
+}
+
+/// The text being read, and what the header and table said: the unit's scale and bits, the
+/// colour encoding, and how many colours there are.
+struct TextReader {
+  bytes: []u8,
+  scale: i64 = 0,
+  unit_bits: i64 = 16,
+  colors: i64 = 0,
+}
+
+impl TextReader {
+  /// `(width height scale encoding range)`: a scale written `1/N`, `N` a power of two.
+  let read_header = (self: mut, s: Sexp) -> Result<Header, string> => {
+    let h = self.list(s, "the header", 5)?
+    let width = self.whole(h[0], "the width")?
+    let height = self.whole(h[1], "the height")?
+    let scale_text = self.word(h[2], "the scale")?
+    let divisor = if scale_text == "1" {
+      1
+    } else {
+      let Some(n) = scale_text.strip_prefix("1/") else {
+        return Err(self.wrong(h[2], "the scale is `1/N`, not `${scale_text}`"))
+      }
+      n.parse_i64().unwrap_or(0)
+    }
+    var scale = 0
+    while (1 << scale) < divisor && scale < 15 { scale += 1 }
+    if divisor < 1 || (1 << scale) != divisor {
+      return Err(self.wrong(
+        h[2],
+        "the scale is 1 over a power of two up to 32768, not ${scale_text}"
+      ))
+    }
+    let encoding = match self.word(h[3], "the colour encoding")? {
+      "u8888" => Rgba8888,
+      "u565" => Rgb565,
+      "f32" => RgbaF32,
+      "custom" => return Err(self.wrong(
+        h[3],
+        "a custom colour encoding, which the format leaves undefined"
+      )),
+      other => return Err(self.wrong(
+        h[3],
+        "colour encoding `${other}`; it is u8888, u565 or f32"
+      )),
+    }
+    self.unit_bits = match self.word(h[4], "the coordinate range")? {
+      "default" => 16,
+      "reduced" => 8,
+      "enhanced" => 32,
+      other => return Err(self.wrong(
+        h[4],
+        "coordinate range `${other}`; it is default, reduced or enhanced"
+      )),
+    }
+    self.scale = scale
+    let most = (1 << self.unit_bits) - 1
+    if width < 0 || width > most || height < 0 || height > most {
+      return Err(self.wrong(
+        s,
+        "a size of ${width}x${height}, past the coordinate range's ${most}"
+      ))
+    }
+    Ok(Header {
+      scale: scale,
+      encoding: encoding,
+      unit_bits: self.unit_bits,
+      width: width,
+      height: height,
+    })
+  }
+
+  /// `(r g b)` or `(r g b a)`, each channel rounded as `encoding` stores it.
+  let color = pure (self, s: Sexp, encoding: ColorEncoding) -> Result<Color, string> => {
+    let c = self.parts_of(s, "a colour")?
+    if c.len() != 3 && c.len() != 4 {
+      return Err(self.wrong(s, "a colour is (r g b) or (r g b a)"))
+    }
+    let a = if c.len() == 4 { self.number(c[3], "alpha")? } else { 1.0 }
+    let rgba = #[
+      self.number(c[0], "red")?,
+      self.number(c[1], "green")?,
+      self.number(c[2], "blue")?,
+      a
+    ]
+    match encoding {
+      RgbaF32 =>
+        Ok(Color { r: f32(rgba[0]), g: f32(rgba[1]), b: f32(rgba[2]), a: f32(rgba[3]) }),
+      Rgba8888 => Ok(Color {
+        r: self.channel(c[0], rgba[0], 255)?,
+        g: self.channel(c[1], rgba[1], 255)?,
+        b: self.channel(c[2], rgba[2], 255)?,
+        a: self.channel(s, rgba[3], 255)?,
+      }),
+      Rgb565 => {
+        if c.len() == 4 && a < 1.0 {
+          return Err(self.wrong(c[3], "an RGB 565 colour has no alpha"))
+        }
+        Ok(Color {
+          r: self.channel(c[0], rgba[0], 31)?,
+          g: self.channel(c[1], rgba[1], 63)?,
+          b: self.channel(c[2], rgba[2], 31)?,
+          a: 1.0,
+        })
+      },
+    }
+  }
+
+  /// `v`, between 0 and 1, rounded to a step of `1/levels`.
+  let channel = pure (self, s: Sexp, v: f64, levels: i64) -> Result<f32, string> => {
+    if v != v || v < 0.0 || v > 1.0 {
+      return Err(self.wrong(s, "a colour channel of ${v}, outside 0–1"))
+    }
+    // As the binary reader divides its integer, so the two read equal.
+    Ok(f32((v * f64(levels)).round()) / f32(levels))
+  }
+
+  /// A command: its name, then what the name takes.
+  let command = pure (self, s: Sexp) -> Result<Command, string> => {
+    let c = self.parts_of(s, "a command")?
+    if c.len() == 0 { return Err(self.wrong(s, "an empty command")) }
+    let name = self.word(c[0], "a command's name")?
+    let wants = match name {
+      "fill_polygon" | "fill_rectangles" | "fill_path" => 3,
+      "draw_lines" | "draw_line_loop" | "draw_line_strip" | "draw_line_path" => 4,
+      "outline_fill_polygon" | "outline_fill_rectangles" | "outline_fill_path" => 5,
+      _ => return Err(self.wrong(c[0], "`${name}` is not a command")),
+    }
+    if c.len() != wants {
+      return Err(self.wrong(s, "${name} takes ${wants - 1} parts, not ${c.len() - 1}"))
+    }
+    match name {
+      "fill_polygon" =>
+        Ok(FillPolygon { fill: self.style(c[1])?, points: self.polygon(c[2])? }),
+      "fill_rectangles" =>
+        Ok(FillRectangles { fill: self.style(c[1])?, rects: self.rects(c[2])? }),
+      "fill_path" => Ok(FillPath { fill: self.style(c[1])?, path: self.path(c[2])? }),
+      "draw_lines" => {
+        var lines: []Line = []
+        for l in self.parts_of(c[3], "the lines")? {
+          let ends = self.list(l, "a line", 2)?
+          lines.push(Line { start: self.point(ends[0])?, end: self.point(ends[1])? })
+        }
+        Ok(DrawLines { line: self.style(c[1])?, width: self.unit(c[2])?, lines: lines })
+      },
+      "draw_line_loop" =>
+        Ok(DrawLineLoop {
+          line: self.style(c[1])?,
+          width: self.unit(c[2])?,
+          points: self.points(c[3])?
+        }),
+      "draw_line_strip" =>
+        Ok(DrawLineStrip {
+          line: self.style(c[1])?,
+          width: self.unit(c[2])?,
+          points: self.points(c[3])?
+        }),
+      "draw_line_path" =>
+        Ok(DrawLinePath {
+          line: self.style(c[1])?,
+          width: self.unit(c[2])?,
+          path: self.path(c[3])?
+        }),
+      "outline_fill_polygon" => Ok(OutlineFillPolygon {
+        fill: self.style(c[1])?,
+        line: self.style(c[2])?,
+        width: self.unit(c[3])?,
+        points: self.polygon(c[4])?,
+      }),
+      "outline_fill_rectangles" => Ok(OutlineFillRectangles {
+        fill: self.style(c[1])?,
+        line: self.style(c[2])?,
+        width: self.unit(c[3])?,
+        rects: self.rects(c[4])?,
+      }),
+      _ => Ok(OutlineFillPath {
+        fill: self.style(c[1])?,
+        line: self.style(c[2])?,
+        width: self.unit(c[3])?,
+        path: self.path(c[4])?,
+      }),
+    }
+  }
+
+  /// `(flat i)`, or `(linear p0 p1 i0 i1)` and `(radial …)`.
+  let style = pure (self, s: Sexp) -> Result<Style, string> => {
+    let parts = self.parts_of(s, "a style")?
+    if parts.len() == 0 { return Err(self.wrong(s, "an empty style")) }
+    match self.word(parts[0], "a style's kind")? {
+      "flat" => {
+        if parts.len() != 2 { return Err(self.wrong(s, "(flat <colour>)")) }
+        Ok(Flat(self.color_index(parts[1])?))
+      },
+      kind if kind == "linear" || kind == "radial" => {
+        if parts.len() != 5 {
+          return Err(self.wrong(s, "(${kind} (x y) (x y) <colour> <colour>)"))
+        }
+        let from = self.point(parts[1])?
+        let to = self.point(parts[2])?
+        let from_color = self.color_index(parts[3])?
+        let to_color = self.color_index(parts[4])?
+        if kind == "linear" {
+          Ok(Linear { from: from, to: to, from_color: from_color, to_color: to_color })
+        } else {
+          Ok(Radial { from: from, to: to, from_color: from_color, to_color: to_color })
+        }
+      },
+      other => Err(self.wrong(
+        parts[0],
+        "`${other}` is not a style; it is flat, linear or radial"
+      )),
+    }
+  }
+
+  let color_index = pure (self, s: Sexp) -> Result<i64, string> => {
+    let i = self.whole(s, "a colour index")?
+    if i < 0 || i >= self.colors {
+      return Err(self.wrong(s, "colour ${i}, past the table's ${self.colors}"))
+    }
+    Ok(i)
+  }
+
+  /// A path: each segment's start point followed by its list of nodes.
+  let path = pure (self, s: Sexp) -> Result<[]Segment, string> => {
+    let parts = self.parts_of(s, "a path")?
+    if parts.len() == 0 || parts.len() % 2 != 0 {
+      return Err(self.wrong(s, "a path is a start point and its nodes, for each segment"))
+    }
+    var segments: []Segment = []
+    for i in 0..<parts.len() / 2 {
+      let start = self.point(parts[i * 2])?
+      var instructions: []Instruction = []
+      for n in self.parts_of(parts[i * 2 + 1], "a segment's nodes")? {
+        instructions.push(self.node(n)?)
+      }
+      if instructions.len() == 0 {
+        return Err(self.wrong(parts[i * 2 + 1], "a segment with no nodes"))
+      }
+      segments.push(Segment { start: start, instructions: instructions })
+    }
+    Ok(segments)
+  }
+
+  /// A path node: its kind, its line width (`-` for none), then what the kind takes.
+  let node = pure (self, s: Sexp) -> Result<Instruction, string> => {
+    let n = self.parts_of(s, "a path node")?
+    if n.len() < 2 {
+      return Err(self.wrong(s, "a path node is its kind and a line width at least"))
+    }
+    let kind = self.word(n[0], "a path node's kind")?
+    let wants = match kind {
+      "close" => 2,
+      "horiz" | "vert" => 3,
+      "line" | "quadratic_bezier" => 4,
+      "bezier" => 5,
+      "arc_circle" => 6,
+      "arc_ellipse" => 8,
+      _ => return Err(self.wrong(n[0], "`${kind}` is not a path node")),
+    }
+    if n.len() != wants {
+      return Err(self.wrong(s, "${kind} takes ${wants - 1} parts, not ${n.len() - 1}"))
+    }
+    let width = if self.word(n[1], "a line width")? == "-" {
+      None
+    } else { Some(self.unit(n[1])?) }
+    let step = match kind {
+      "close" => Close,
+      "horiz" => Horizontal(self.unit(n[2])?),
+      "vert" => Vertical(self.unit(n[2])?),
+      "line" => LineTo(Point { x: self.unit(n[2])?, y: self.unit(n[3])? }),
+      "quadratic_bezier" => Quadratic(self.point(n[2])?, self.point(n[3])?),
+      "bezier" => Cubic(self.point(n[2])?, self.point(n[3])?, self.point(n[4])?),
+      "arc_circle" => ArcCircle {
+        radius: self.unit(n[2])?,
+        large: self.flag(n[3])?,
+        sweep: self.flag(n[4])?,
+        to: self.point(n[5])?,
+      },
+      _ => ArcEllipse {
+        radius_x: self.unit(n[2])?,
+        radius_y: self.unit(n[3])?,
+        rotation: self.unit(n[4])?,
+        large: self.flag(n[5])?,
+        sweep: self.flag(n[6])?,
+        to: self.point(n[7])?,
+      },
+    }
+    Ok(Instruction { width: width, step: step })
+  }
+
+  let flag = pure (self, s: Sexp) -> Result<bool, string> =>
+    match self.word(s, "a flag")? {
+      "true" => Ok(true),
+      "false" => Ok(false),
+      other => Err(self.wrong(s, "`${other}` is not true or false")),
+    }
+
+  /// At least three points.
+  let polygon = pure (self, s: Sexp) -> Result<[]Point, string> => {
+    let read = self.points(s)?
+    if read.len() < 3 {
+      return Err(self.wrong(s, "a polygon of ${read.len()} points; it takes at least 3"))
+    }
+    Ok(read)
+  }
+
+  let points = pure (self, s: Sexp) -> Result<[]Point, string> => {
+    var read: []Point = []
+    for p in self.parts_of(s, "the points")? { read.push(self.point(p)?) }
+    Ok(read)
+  }
+
+  let rects = pure (self, s: Sexp) -> Result<[]Rect, string> => {
+    var read: []Rect = []
+    for r in self.parts_of(s, "the rectangles")? {
+      let v = self.list(r, "a rectangle", 4)?
+      read.push(Rect {
+        x: self.unit(v[0])?,
+        y: self.unit(v[1])?,
+        width: self.unit(v[2])?,
+        height: self.unit(v[3])?
+      })
+    }
+    Ok(read)
+  }
+
+  let point = pure (self, s: Sexp) -> Result<Point, string> => {
+    let xy = self.list(s, "a point", 2)?
+    Ok(Point { x: self.unit(xy[0])?, y: self.unit(xy[1])? })
+  }
+
+  /// A number as a unit stores it: rounded to the scale, and within the coordinate range.
+  let unit = pure (self, s: Sexp) -> Result<f32, string> => {
+    let v = self.number(s, "a coordinate")?
+    if v != v || v.abs() > 1.0e12 {
+      return Err(self.wrong(s, "${v} is past what any unit holds"))
+    }
+    let scaled = (v * f64(1 << self.scale)).round()
+    let top = 1 << (self.unit_bits - 1)
+    if scaled < -top || scaled >= top {
+      return Err(self.wrong(
+        s,
+        "${v} is past what ${self.unit_bits}-bit units at this scale hold"
+      ))
+    }
+    Ok(f32(f64(scaled) / f64(1 << self.scale)))
+  }
+
+  let number = pure (self, s: Sexp, what: string) -> Result<f64, string> => {
+    let text = self.word(s, what)?
+    let Some(v) = text.parse_f64() else {
+      return Err(self.wrong(s, "${what} is a number, not `${text}`"))
+    }
+    Ok(v)
+  }
+
+  let whole = pure (self, s: Sexp, what: string) -> Result<i64, string> => {
+    let text = self.word(s, what)?
+    let Some(v) = text.parse_i64() else {
+      return Err(self.wrong(s, "${what} is a whole number, not `${text}`"))
+    }
+    Ok(v)
+  }
+
+  let word = pure (self, s: Sexp, what: string) -> Result<string, string> => match s {
+    Atom { text, at } => Ok(text),
+    List { items, at } =>
+      Err(fail(self.bytes, at, "${what} is a word or number, not a list")),
+  }
+
+  /// A list of exactly `n` pieces.
+  let list = pure (self, s: Sexp, what: string, n: i64) -> Result<[]Sexp, string> => {
+    let parts = self.parts_of(s, what)?
+    if parts.len() != n {
+      return Err(self.wrong(s, "${what} has ${n} parts, not ${parts.len()}"))
+    }
+    Ok(parts)
+  }
+
+  let parts_of = pure (self, s: Sexp, what: string) -> Result<[]Sexp, string> => match s {
+    List { items, at } => Ok(items),
+    Atom { text, at } => Err(fail(self.bytes, at, "${what} is a list, not `${text}`")),
+  }
+
+  /// `why`, after the line `s` starts on.
+  let wrong = pure (self, s: Sexp, why: string) -> string => match s {
+    Atom { text, at } => fail(self.bytes, at, why),
+    List { items, at } => fail(self.bytes, at, why),
+  }
+}

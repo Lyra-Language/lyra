@@ -1,0 +1,521 @@
+// TinyVG viewer: opens a TinyVG image — binary `.tvg` or text `.tvgt` — and shows it as
+// `std.tinyvg` draws it, over a checkerboard where it is transparent, fitted to the window or
+// zoomed. A file comes from File ▸ Open… (the system's dialog, `ChooseFile`), from being
+// dropped on the window (`OnFilesDropped`), or from the command line.
+//
+//     lyrac run examples/ui/tinyvg.lyra [-- FILE]
+//     lyrac run examples/ui/tinyvg.lyra -- --script "drop:FILE Primary+=" [--png OUT]
+//
+// ⌘O (Ctrl+O) opens, ⌘= and ⌘- zoom, ⌘0 fits and ⌘1 shows it at its own size; the wheel and
+// a drag pan, the primary modifier with the wheel zooms. **The picture is drawn at the size it
+// is shown in real pixels**, so it is sharp at any zoom and on a high-density display, and only
+// when that size or the file changes: its `PictureSource` makes its pixels when the host asks
+// for them (`made`), its revision moved by either. **The second form** plays a script
+// (`ui.script`) headless and prints the status line; `--png OUT` writes the last frame.
+
+import ui.sdl3
+import ui.sdl3.{ SdlRenderer, capture }
+import ui.gpu
+import ui.app.{
+  App,
+  Menus,
+  run,
+  running,
+  follow_resizes,
+  step_running,
+  Command,
+  Subscription,
+  ChooseFile,
+  SetTitle,
+  QuitApp,
+  OnFilesDropped
+}
+import bindings.sdl3.{ platform }
+import ui.script.{ timed_platform, parse_steps }
+import ui.backend.{ Modifiers, Character, Chord, FileDialog, Primary }
+import ui.draw.{ Point, Size, Rect, Color, Image, PictureSource, Fill, radius }
+import ui.text.{ Fonts, fonts_new, glyph_atlas }
+import ui.style.{ Style, insets, OverflowVisible }
+import ui.layout.{
+  Node,
+  Laid,
+  Menu,
+  MenuEntry,
+  MenuItem,
+  MenuItemEntry,
+  MenuSeparator,
+  PaintArea,
+  PaintOp,
+  PaintDraw,
+  PaintPicture,
+  RawInput,
+  KeyInput,
+  TextInput,
+  PointerInput,
+  PointerPress,
+  PointerRelease,
+  PointerMove,
+  PointerWheel,
+  MainStart,
+  CrossCenter,
+  CrossStretch,
+  column,
+  row,
+  text,
+  button,
+  expanded,
+  painted,
+  menu_bar,
+  paint,
+}
+import std.tinyvg.{ TinyVg, Picture, parse_tinyvg, parse_tinyvg_text }
+import std.collections.{ parse_args }
+import std.path.{ base }
+import std.png.{ write_png }
+import std.io.{ read_bytes, write_bytes }
+
+const WIDTH: f32 = 720.0
+const HEIGHT: f32 = 520.0
+const BACKGROUND: Color = Color { r: 0xF4, g: 0xF4, b: 0xF6 }
+
+let main = () -> u8 => {
+  let args = parse_args(["--script", "--png"])
+  var fonts = fonts_new()
+  if !fonts.add_system_font() {
+    println("no font: none of ui.text's SYSTEM_FONTS is here")
+    return 1
+  }
+  let _ = fonts.add_system_fallbacks()
+  let app = App {
+    view: view,
+    update: update,
+    subscriptions: (_: State) -> []Subscription<Event> => [OnFilesDropped(Dropped)],
+    background: BACKGROUND,
+    window_overflow: OverflowVisible,
+    menus: [Menus {
+      of: (state: State) -> []Menu<Event> => [app_menu(), ...menus(state)]
+    }],
+  }
+  // A file named on the command line, opened before the first frame.
+  var first = State {}
+  if args.positional.len() > 0 { first = opened(first, args.positional[0]) }
+  if let Some(script) = args.value("--script") {
+    let Ok(steps) = parse_steps(script) else {
+      println("the script does not parse")
+      return 1
+    }
+    // Headless, through SDL's 2D renderer, whose frame `--png` reads back.
+    let window = match sdl3.open("TinyVG", WIDTH, HEIGHT) {
+      Ok(w) => w,
+      Err(why) => {
+        println(why)
+        fonts.close()
+        return 2
+      },
+    }
+    let played = running(
+      app,
+      first,
+      timed_platform(steps, Size { w: WIDTH, h: HEIGHT }),
+      window.renderer,
+      fonts
+    )
+    follow_resizes(played)
+    while step_running(played) {}
+    println(status_line(played.host.state))
+    var status: u8 = 0
+    if let Some(path) = args.value("--png") {
+      if !save(played.renderer, played.fonts, played.host.main_laid(), path) {
+        status = 1
+      }
+    }
+    sdl3.close(window.platform, played.renderer)
+    fonts.close()
+    return status
+  }
+  let window = match gpu.open(title(first), WIDTH, HEIGHT) {
+    Ok(w) => w,
+    Err(why) => {
+      println(why)
+      fonts.close()
+      return 2
+    },
+  }
+  var system = window.platform
+  var renderer = window.renderer
+  // On a Mac the menus are in the system's bar; elsewhere the window draws them.
+  let _ = run(
+    app,
+    State { first | draw_bar: platform() != "macOS" },
+    system,
+    renderer,
+    fonts
+  )
+  gpu.close(system, renderer)
+  fonts.close()
+  0
+}
+
+/// The image open, if any, and the file it came from; what went wrong opening the last file;
+/// a revision moved by every file opened; the zoom — display units a unit of the image — or
+/// `None` while it is fitted to the window; how far it is panned from the middle; the canvas's
+/// size; where a drag last was; and whether the window draws the menu bar.
+struct State {
+  image: Maybe<TinyVg> = None,
+  path: string = "",
+  problem: string = "",
+  revision: i64 = 0,
+  zoom: Maybe<f32> = None,
+  pan: Point = Point {},
+  canvas: Size = Size {},
+  drag: Maybe<Point> = None,
+  draw_bar: bool = true,
+}
+
+data Event =
+  OpenAsked
+  | Opened(Maybe<string>)
+  | Dropped([]string)
+  | ZoomBy(f32)
+  | Fit
+  | ActualSize
+  | Wheeled(f32, f32, bool)
+  | Pressed(Point)
+  | Moved(Point)
+  | Released
+  | CanvasSized(Size)
+  | Quit
+
+/// The nearest and farthest the zoom goes, in display units a unit of the image.
+const MIN_ZOOM: f32 = 0.05
+const MAX_ZOOM: f32 = 64.0
+/// A zoom step: in by this, out by its inverse.
+const ZOOM_STEP: f32 = 1.25
+/// How far a line of the wheel pans, in display units.
+const WHEEL_STEP: f32 = 24.0
+/// The room left round an image fitted to the window.
+const MARGIN: f32 = 24.0
+/// The largest side the picture is drawn at, in pixels: past it, it is drawn this size and
+/// stretched.
+const MAX_SIDE: i64 = 4096
+
+/// Opening a file reads it, so `update` is not `pure`; everything else it does is.
+let update = (state: State, event: Event) -> (State, []Command<Event>) => match event {
+  OpenAsked => (
+    state,
+    [ChooseFile(
+      FileDialog { filters: [("TinyVG images", "tvg;tvgt"), ("All files", "*")] },
+      Opened
+    )]
+  ),
+  Opened(Some(path)) => {
+    let next = opened(state, path)
+    (next, [SetTitle(title(next))])
+  },
+  Opened(None) => (state, []),
+  Dropped(paths) => {
+    if paths.len() == 0 { return (state, []) }
+    let next = opened(state, paths[0])
+    (next, [SetTitle(title(next))])
+  },
+  Quit => (state, [QuitApp]),
+  _ => (moved(state, event), []),
+}
+
+/// `state` with the file at `path` opened: binary TinyVG when it starts with the format's
+/// magic number, text otherwise. A file that will not open leaves nothing shown and says why.
+let opened = (state: State, path: string) -> State => {
+  let Some(bytes) = read_bytes(path) else {
+    return State {
+      state | image: None,
+      path: path,
+      problem: "${base(path)} cannot be read"
+    }
+  }
+  let read = if bytes.len() >= 2 && bytes[0] == 0x72 && bytes[1] == 0x56 {
+    parse_tinyvg(bytes)
+  } else {
+    parse_tinyvg_text(bytes.decode_utf8())
+  }
+  match read {
+    Ok(image) => State {
+      state | image: Some(image),
+      path: path,
+      problem: "",
+      revision: state.revision + 1,
+      zoom: None,
+      pan: Point {}
+    },
+    Err(why) =>
+      State { state | image: None, path: path, problem: "${base(path)}: ${why}" },
+  }
+}
+
+/// `state` after an event that moves the view: a zoom, a pan, a drag, the canvas resized.
+let moved = pure (state: State, event: Event) -> State => match event {
+  ZoomBy(factor) => {
+    let z = (state.scale() * factor).clamp(MIN_ZOOM, MAX_ZOOM)
+    // Panned by the same factor, so the point in the canvas's middle stays there.
+    let kept = z / state.scale()
+    State {
+      state | zoom: Some(z),
+      pan: Point { x: state.pan.x * kept, y: state.pan.y * kept }
+    }
+  },
+  Fit => State { state | zoom: None, pan: Point {} },
+  ActualSize => State { state | zoom: Some(1.0), pan: Point {} },
+  Wheeled(dx, dy, zooms) =>
+    if zooms {
+      let factor = if dy < 0.0 { ZOOM_STEP } else if dy > 0.0 { 1.0 / ZOOM_STEP } else { 1.0 }
+      moved(state, ZoomBy(factor))
+    } else {
+      State {
+        state | pan: Point {
+          x: state.pan.x - dx * WHEEL_STEP,
+          y: state.pan.y - dy * WHEEL_STEP
+        }
+      }
+    },
+  Pressed(at) => State { state | drag: Some(at) },
+  Moved(at) => match state.drag {
+    Some(from) => State {
+      state | drag: Some(at),
+      pan: Point { x: state.pan.x + at.x - from.x, y: state.pan.y + at.y - from.y }
+    },
+    None => state,
+  },
+  Released => State { state | drag: None },
+  CanvasSized(size) => State { state | canvas: size },
+  _ => state,
+}
+
+impl State {
+  /// The image's own size in its units; a side its header leaves open (0) is taken as 256.
+  let natural = pure (self) -> Size => match self.image {
+    Some(image) => Size {
+      w: if image.header.width > 0 { f32(image.header.width) } else { 256.0 },
+      h: if image.header.height > 0 { f32(image.header.height) } else { 256.0 },
+    },
+    None => Size { w: 1.0, h: 1.0 },
+  }
+
+  /// Display units a unit of the image: the zoom, or while fitted, the most that shows it
+  /// whole inside the canvas's margin.
+  let scale = pure (self) -> f32 => match self.zoom {
+    Some(z) => z,
+    None => {
+      let n = self.natural()
+      let across = (self.canvas.w - MARGIN * 2.0) / n.w
+      let down = (self.canvas.h - MARGIN * 2.0) / n.h
+      across.min(down).clamp(MIN_ZOOM, MAX_ZOOM)
+    },
+  }
+
+  /// Where the image is shown in a canvas `area` units in size: centred, then panned.
+  let placed = pure (self, area: Size) -> Rect => {
+    let n = self.natural()
+    let z = self.scale()
+    let w = n.w * z
+    let h = n.h * z
+    Rect {
+      x: (area.w - w) / 2.0 + self.pan.x,
+      y: (area.h - h) / 2.0 + self.pan.y,
+      w: w,
+      h: h
+    }
+  }
+}
+
+/// The window's title: the file shown, or the program's name.
+let title = pure (state: State) -> string =>
+  if state.path == "" { "TinyVG Viewer" } else { "${base(state.path)} — TinyVG Viewer" }
+
+/// What the status bar says: the file, its size, colours and commands, and the zoom; or why it
+/// did not open; or how to open one.
+let status_line = pure (state: State) -> string => {
+  let Some(image) = state.image else {
+    return if state.problem != "" {
+      state.problem
+    } else {
+      "Open a .tvg or .tvgt file: File ▸ Open…, or drop one on the window"
+    }
+  }
+  let h = image.header
+  let percent = (state.scale() * 100.0).round()
+  let fitted = if state.zoom.is_none() { " (fitted)" } else { "" }
+  let colours = counted(image.colors.len(), "colour")
+  let commands = counted(image.commands.len(), "command")
+  "${base(state.path)} — ${h.width}×${h.height}, ${colours}, ${commands} — ${percent}%${fitted}"
+}
+
+/// `n` and `noun`, plural unless `n` is one.
+let counted = pure (n: i64, noun: string) -> string =>
+  if n == 1 { "1 ${noun}" } else { "${n} ${noun}s" }
+
+// ── The view ──
+
+/// The menu bar where the window draws it, a toolbar, the canvas, and the status bar.
+let view = pure (state: State) -> Node<Event> => column([
+  if state.draw_bar { menu_bar(menus(state)) } else { row([]) },
+  toolbar(),
+  expanded(canvas(state)),
+  text(status_line(state)).with_style(Style {
+    padding: Some(insets(6.0)),
+    color: if state.problem != "" { Some(ERROR) } else { None }
+  }),
+]).aligned(MainStart, CrossStretch)
+
+/// Open, and the zoom's buttons.
+let toolbar = pure () -> Node<Event> => {
+  let style = Style { padding: Some(insets(6.0)), gap: Some(6.0) }
+  row([
+    button("Open…", OpenAsked),
+    button("Fit", Fit),
+    button("−", ZoomBy(1.0 / ZOOM_STEP)),
+    button("+", ZoomBy(ZOOM_STEP)),
+    button("100%", ActualSize),
+  ]).aligned(MainStart, CrossCenter).with_style(style)
+}
+
+const DESK: Color = Color { r: 0xD6, g: 0xD8, b: 0xDE }
+const LIGHT_CHECK: Color = Color { r: 0xFF, g: 0xFF, b: 0xFF }
+const DARK_CHECK: Color = Color { r: 0xE2, g: 0xE4, b: 0xE8 }
+const ERROR: Color = Color { r: 0xB0, g: 0x1E, b: 0x2A }
+/// A checkerboard square's side, in display units.
+const CHECK: f32 = 10.0
+
+/// The canvas: a grey desk, the image's rectangle checkered, and the image drawn over it at
+/// the pixels it covers. A drag pans; the wheel pans, and zooms with the primary modifier.
+let canvas = pure (state: State) -> Node<Event> => painted::<Event>(
+  (area: PaintArea) -> []PaintOp => {
+    var ops: []PaintOp = [PaintDraw(Fill(
+      Rect { w: area.size.w, h: area.size.h },
+      radius(0.0),
+      DESK
+    ))]
+    let Some(image) = state.image else { return ops }
+    let at = state.placed(area.size)
+    let shown = at.intersect(Rect { w: area.size.w, h: area.size.h })
+    if shown.is_empty() { return ops }
+    ops.push(PaintDraw(Fill(shown, radius(0.0), LIGHT_CHECK)))
+    for square in checks(at, shown) {
+      ops.push(PaintDraw(Fill(square, radius(0.0), DARK_CHECK)))
+    }
+    // Drawn at the pixels it covers on this display, at most MAX_SIDE a side.
+    let width = (at.w * area.scale).clamp(1.0, f32(MAX_SIDE)).round()
+    let height = (at.h * area.scale).clamp(1.0, f32(MAX_SIDE)).round()
+    let source = PictureSource {
+      key: "tinyvg",
+      image: Image { width: width, height: height, argb: [] },
+      // Moved by a new file or a new size: the host draws it again only then.
+      revision: (state.revision << 26) | (width << 13) | height,
+      made: Some(() -> []u32 => argb_of(image.render_at(width, height))),
+    }
+    ops.push(PaintPicture(source, Rect { w: f32(width), h: f32(height) }, at, 1.0))
+    ops
+  },
+  Some(CanvasSized)
+).takes_input(RawInput {
+  on_key: (_: KeyInput) -> Maybe<Event> => None,
+  on_text: (_: TextInput) -> Maybe<Event> => None,
+  on_pointer: (p: PointerInput) -> Maybe<Event> => match p.kind {
+    PointerPress(Primary, _) => Some(Pressed(p.at)),
+    PointerPress(_, _) => None,
+    PointerRelease(_) => Some(Released),
+    PointerMove => Some(Moved(p.at)),
+    PointerWheel(dx, dy) => Some(Wheeled(dx, dy, p.mods.primary)),
+  },
+  caret: None,
+})
+
+/// The dark squares of a checkerboard laid from `at`'s corner, those inside `shown` and cut to it.
+let checks = pure (at: Rect, shown: Rect) -> []Rect => {
+  var squares: []Rect = []
+  let first_column = ((shown.x - at.x) / CHECK).floor()
+  let first_row = ((shown.y - at.y) / CHECK).floor()
+  let columns = ((shown.x + shown.w - at.x) / CHECK).ceil()
+  let rows = ((shown.y + shown.h - at.y) / CHECK).ceil()
+  for r in first_row..<rows {
+    for c in first_column..<columns {
+      if (r + c) % 2 == 0 { continue }
+      let square = Rect {
+        x: at.x + f32(c) * CHECK,
+        y: at.y + f32(r) * CHECK,
+        w: CHECK,
+        h: CHECK
+      }
+      let cut = square.intersect(shown)
+      if !cut.is_empty() { squares.push(cut) }
+    }
+  }
+  squares
+}
+
+/// A drawn picture's pixels as the host takes them, `0xAARRGGBB`.
+let argb_of = pure (picture: Picture) -> []u32 =>
+  [i in 0..<picture.width * picture.height | pixel_at(picture.rgba, i * 4)]
+
+/// The RGBA bytes at `at` as one `0xAARRGGBB`.
+let pixel_at = pure (rgba: []u8, at: i64) -> u32 =>
+  (u32(rgba[at + 3]) << 24) | (u32(rgba[at]) << 16) | (u32(rgba[at + 1]) << 8) | u32(rgba[at + 2])
+
+// ── Menus ──
+
+/// The application menu, which a Mac's bar shows under the program's name.
+let app_menu = pure () -> Menu<Event> =>
+  Menu { label: "TinyVG Viewer", entries: [item("Quit TinyVG Viewer", Quit, Some('q'))] }
+
+/// File and View.
+let menus = pure (state: State) -> []Menu<Event> => [
+  Menu { label: "File", entries: [item("Open…", OpenAsked, Some('o'))] },
+  Menu {
+    label: "View",
+    entries: [
+      item("Zoom In", ZoomBy(ZOOM_STEP), Some('=')),
+      item("Zoom Out", ZoomBy(1.0 / ZOOM_STEP), Some('-')),
+      MenuSeparator,
+      MenuItemEntry(MenuItem {
+        label: "Fit in Window",
+        on_select: Fit,
+        shortcut: Some(Chord { key: Character('0'), mods: Modifiers { primary: true } }),
+        checked: state.zoom.is_none()
+      }),
+      item("Actual Size", ActualSize, Some('1')),
+    ],
+  },
+]
+
+/// An item, its shortcut the primary modifier and `key`.
+let item = pure (label: string, event: Event, key: Maybe<rune>) -> MenuEntry<Event> => {
+  let shortcut: Maybe<Chord> = match key {
+    Some(k) => Some(Chord { key: Character(k), mods: Modifiers { primary: true } }),
+    None => None,
+  }
+  MenuItemEntry(MenuItem { label: label, on_select: event, shortcut: shortcut })
+}
+
+/// `laid` — the window as the host last laid it out — drawn without showing it, and written to
+/// `path` as a PNG.
+let save = (
+  renderer: SdlRenderer,
+  fonts: Fonts,
+  laid: ref Laid<Event>,
+  path: string
+) -> bool => {
+  var r = renderer
+  var f = fonts
+  var atlas = glyph_atlas()
+  let ops = paint(laid, Point {}, 1.0, f, atlas, r)
+  let Some(frame) = capture(r, BACKGROUND, ops) else { return false }
+  var bytes: []u8 = []
+  for p in frame.argb {
+    bytes.push(u8((p >> 16) & 0xFF))
+    bytes.push(u8((p >> 8) & 0xFF))
+    bytes.push(u8(p & 0xFF))
+    bytes.push(u8((p >> 24) & 0xFF))
+  }
+  match write_png(frame.width, frame.height, bytes) {
+    Ok(png) => write_bytes(path, png),
+    Err(_) => false,
+  }
+}

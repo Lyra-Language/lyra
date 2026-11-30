@@ -682,6 +682,12 @@ layer — implements the two traits; the display list is the whole contract.
   drawn crisp at a zoom under a grid; strokes joined between moves, by a pure update that copies
   the pixels only when a stroke changes one. `--size N` for a larger picture, `--time` for a
   pass's cost (`--script "…" --png FILE` headless).
+- `examples/ui/tinyvg.lyra` — a TinyVG viewer: a `.tvg` or `.tvgt` opened from File ▸ Open…
+  (`ChooseFile`), dropped on the window or named on the command line, drawn by `std.tinyvg`
+  over a checkerboard, fitted or zoomed and panned. Its `PictureSource` makes its pixels only
+  when the host asks (`made`), at the size shown in real pixels, so it is sharp at any zoom and
+  drawn again only when that size or the file changes (`--script "…" [--png FILE]` headless,
+  printing the status line).
 - `examples/ui/cells.lyra` — a terminal's screen by a painter: Menlo's (or DejaVu Sans Mono's)
   four faces a character a cell, coloured runs over backgrounds, CJK across two cells and marks
   from the fallbacks, underlines straight and curly and a strikeout at the font's own metrics
