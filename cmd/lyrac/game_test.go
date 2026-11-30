@@ -1297,7 +1297,9 @@ let main = () -> u8 => {
 // entity as a body's picture (std.game.entity's bridge); a driven turn the short way round; and a
 // driven body walked into a crate against a wall pressing into it, nothing squeezed out faster
 // than the cap, and an entity backed off; and a hero falling onto a crate standing on it, the
-// crate unmoved, and carried along when it is shoved.
+// crate unmoved, and carried along when it is shoved; and a plank balanced on a triangle,
+// level under a hero who weighs nothing, tipped to the floor by one who does; and a seesaw, a
+// plank pinned to a fixed triangle's tip, tipped each way and never leaving it.
 func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -1485,6 +1487,43 @@ let main = () -> u8 => {
   for _ in 0..<20 { ride_update(rider, carrier, riding, cells) }
   let crate_went = carrier.bodies[below].x - start_crate
   if crate_went < 4.0 || !near(rider.x() - start_hero, crate_went, 1.0) || !rider.on_floor { return 62 }
+  // A plank balanced on a triangle, a hero landing on its right end: weighing nothing, he
+  // stands on it level; with a mass, he tips it down to the floor and rides down with it.
+  for density in [0.0, 0.01] {
+    var seesaw = Space {}
+    seesaw.add(bodies.body(bodies.regular(3, 8.0), 100.0, 60.0, 1.0))
+    let plank = seesaw.add(bodies.body(bodies.box(64.0, 4.0), 100.0, 50.0))
+    var stander = kind.spawn(116.0, 20.0)
+    let (px, py) = stander.body_middle()
+    let on = seesaw.add_at(stander.driven_body(f32(density)), px, py)
+    for _ in 0..<120 { ride_update(stander, seesaw, on, cells) }
+    let tipped = seesaw.bodies[plank].angle
+    if density > 0.0 {
+      if tipped < 0.3 || stander.y() < 36.0 || !stander.on_floor { return 64 }
+    } else if !near(tipped, 0.0, 0.001) || !near(stander.y(), 32.0, 0.5) {
+      return 63
+    }
+  }
+  // A seesaw: a fixed triangle, a plank pinned at its middle to the triangle's tip. A hero on
+  // its right end tips it right, then on its left end left; the plank turns about the tip and
+  // never leaves it, and the triangle never moves.
+  var see = Space {}
+  let pivot = see.add(Body { bodies.body(triangle, 100.0, 60.0) | fixed: true })
+  let board = see.add(bodies.body(bodies.box(64.0, 4.0), 100.0, 52.0))
+  see.pin_middle(board, pivot)
+  var player = kind.spawn(116.0, 10.0)
+  let (hx, hy) = player.body_middle()
+  let her = see.add_at(player.driven_body(0.01), hx, hy)
+  for _ in 0..<120 { ride_update(player, see, her, cells) }
+  if see.bodies[board].angle < 0.3 { return 65 }
+  player.fx = 70.0
+  player.fy = 0.0
+  player.vy = 0.0
+  for _ in 0..<120 { ride_update(player, see, her, cells) }
+  let b2 = see.bodies[board]
+  let t2 = see.bodies[pivot]
+  if b2.angle > -0.3 || !near(b2.x, 100.0, 0.1) || !near(b2.y, 52.0, 0.1) { return 66 }
+  if !near(t2.x, 100.0, 0.0) || !near(t2.y, 60.0, 0.0) || !near(t2.angle, 0.0, 0.0) { return 67 }
   0
 }
 

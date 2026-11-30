@@ -82,6 +82,30 @@ before and after, so the object cache still hits and the program is the same.
   30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
   nine examples (Genesis and SMS among them) byte-identical before and after.
 
+### 11/30/26 — Fixed bodies and pins: a seesaw
+
+`Body.fixed` and `Space.pins`. **One predicate for "a step moves it"** (`Body.moves`: not
+driven, not fixed), where every pull, push, integration and mass sum had asked `!driven`, so a
+fixed body is what a driven one is to the solver without the game moving it. **A pin is a
+point-to-point joint**: each pass gives the impulse that makes its two points move together
+(the 2×2 mass matrix inverted, `pin_impulse`), and after the move the gap is closed by the same
+matrix on positions — the plank's middle stayed on the tip to the pixel through a hero tipping
+it each way. Pinned bodies do not meet: a plank lies across its pivot's tip. **`det` is a
+keyword** (an effect, beside `pure`): a local named so made the whole function a syntax error
+naming the `if` after it. Vega: a rigid entity's Fixed in place, a placement's Pinned to
+(format 52); the planet's seesaw stood under a floating ledge at first, and the hero landed on
+the ledge, not the plank.
+
+### 11/30/26 — Weight: a stander presses on what it stands on
+
+A driven body standing on a rigid one weighs on it (`Body.mass`, `Space.weigh`): its mass
+times its gravity, down where it stands, shared among the points it stands on and given before
+the solve. **A force, not a solved touch**: solving the standing touch was what squeezed a
+crate out sideways on landing, so it stays skipped and only the weight goes in, which the
+floor under the crate answers. A plank balanced on a triangle stays level under a weightless
+hero and tips to the floor under one with a mass. Vega's Weight % now gives characters and
+solids their mass too (`driven_body(density)`), 100% as heavy as a rigid body their size.
+
 ### 11/30/26 — A camera on a planet keeps what it follows in the middle
 
 The planet at 640 × 360 swung round with every step: Vega moves a zone left at the old

@@ -179,6 +179,9 @@ pub struct Body {
   layers: u32 = 1,
   mask: u32 = 0xFFFFFFFF,
   driven: bool = false,
+  /// Fixed where it is: never moved — not pulled, pushed or turned — but met, landed on and
+  /// pushed against, of endless mass: a pivot, a peg, a wall of the level's own.
+  fixed: bool = false,
   alive: bool = true,
   /// A driven body's: how far it was still pressed into rigid bodies after the last step —
   /// a pile it walked into that could not give way. A game backs it off past a pixel or so
@@ -192,6 +195,9 @@ pub struct Body {
   lift: f32 = 0.0,
   carry_x: f32 = 0.0,
   carry_y: f32 = 0.0,
+  /// A driven body's mass: what it weighs on a rigid body it stands on, pulled by its
+  /// `gravity` — pressing a crate onto the floor, tipping a plank. 0 weighs nothing.
+  mass: f32 = 0.0,
   was_x: f32 = 0.0,
   was_y: f32 = 0.0,
   was_angle: f32 = 0.0,
@@ -213,8 +219,18 @@ pub let body = pure (form: Form, x: f32, y: f32, density: f32 = 0.01) -> Body =>
 }
 
 /// A body the game moves, of `form` at (`x`, `y`): it pushes the others and nothing pushes it.
-pub let driven = pure (form: Form, x: f32, y: f32) -> Body =>
-  Body { form: form, x: x, y: y, driven: true, was_x: x, was_y: y }
+/// Of `density` above 0 it has a mass, its area times that, which it weighs on what it stands
+/// on.
+pub let driven = pure (form: Form, x: f32, y: f32, density: f32 = 0.0) -> Body =>
+  Body {
+    form: form,
+    x: x,
+    y: y,
+    driven: true,
+    mass: form.area() * density,
+    was_x: x,
+    was_y: y
+  }
 
 impl Body {
   /// A driven body put at (`x`, `y`), turned `angle` radians: its speeds the way it came, so
@@ -241,6 +257,9 @@ impl Body {
     let most = top / self.form.reach().max(1.0)
     self.spin = self.spin.clamp(-most, most)
   }
+
+  /// Whether a step moves it: neither driven by the game nor fixed.
+  pub let moves = pure (self) -> bool => !self.driven && !self.fixed
 
   /// Its turn in degrees clockwise, as a sprite's.
   pub let degrees = pure (self) -> f32 => self.angle * DEGREES_PER_RADIAN
@@ -298,6 +317,21 @@ pub struct Space {
   ground_friction: f32 = 0.8,
   ground_bounce: f32 = 0.1,
   contacts: []Contact = [],
+  /// Points of two bodies held together, each free to turn about it ([pin]).
+  pins: []Pin = [],
+}
+
+/// A pin: a point of body `a` held to a point of body `b` — or, `b` -1, to a point of the
+/// world — each free to turn about it, as a plank on a pivot. Each point is kept in its body's
+/// own frame (`ax`, `ay` from `a`'s middle, unturned; `bx`, `by` the same of `b`, or the world
+/// point). Pinned bodies do not meet each other.
+pub struct Pin {
+  a: i64,
+  b: i64,
+  ax: f32,
+  ay: f32,
+  bx: f32,
+  by: f32,
 }
 
 impl Space {
@@ -321,6 +355,20 @@ impl Space {
       was_angle: angle
     })
   }
+
+  /// Bodies `a` and `b` pinned together at world point (`x`, `y`) — or `a` to the world there,
+  /// `b` -1 — each free to turn about it: the pin's index in `pins`.
+  pub let pin = (self: mut, a: i64, b: i64, x: f32, y: f32) -> i64 => {
+    let (ax, ay) = local_of(self.bodies[a], x, y)
+    let (bx, by) = if b < 0 { (x, y) } else { local_of(self.bodies[b], x, y) }
+    self.pins.push(Pin { a: a, b: b, ax: ax, ay: ay, bx: bx, by: by })
+    self.pins.len() - 1
+  }
+
+  /// Body `a` pinned to body `b` (or the world, -1) at `a`'s middle, wherever that is now: a
+  /// plank turning about its middle on a pivot's tip.
+  pub let pin_middle = (self: mut, a: i64, b: i64) -> i64 =>
+    self.pin(a, b, self.bodies[a].x, self.bodies[a].y)
 
   /// Driven body `i` put with its middle at (`x`, `y`) of the map, turned `degrees` from the
   /// ground there ([Body.drive]): what it walks into is pushed along.
@@ -386,7 +434,7 @@ impl Space {
     let before = self.contacts
     self.contacts = []
     for i in 0..<n {
-      if !self.bodies[i].driven && self.bodies[i].alive {
+      if self.bodies[i].moves() && self.bodies[i].alive {
         self.touch_map(i, cells, width, first_tile, starts, shapes)
         self.touch_own(i, own)
       }
@@ -398,11 +446,13 @@ impl Space {
       self.prepare(k)
       self.warm(k, before)
     }
+    self.weigh()
     for _ in 0..<ITERATIONS {
       for k in 0..<self.contacts.len() { self.settle(k) }
+      for k in 0..<self.pins.len() { self.hold_pin(k) }
     }
     for i in 0..<n {
-      if !self.bodies[i].driven && self.bodies[i].alive {
+      if self.bodies[i].moves() && self.bodies[i].alive {
         // Held to the top speed after the pushes too: a body squeezed between a driven one and
         // the ground is pushed out of it however hard, and would leave at any speed.
         self.bodies[i].limit(self.tile_size * 0.5)
@@ -413,6 +463,7 @@ impl Space {
     }
     for _ in 0..<3 {
       for k in 0..<self.contacts.len() { self.push_apart(k) }
+      for k in 0..<self.pins.len() { self.close_pin(k) }
     }
     self.measure_driven()
   }
@@ -427,6 +478,108 @@ impl Space {
     let (x1, y1) = self.map_at(b.x + b.carry_x, b.y + b.carry_y)
     let across = match self.ring { Some(r) => r.toward(x0, x1), None => x1 - x0 }
     (across, y1 - y0, b.lift, true)
+  }
+
+  /// Each driven body with a mass pressing on the rigid bodies it stands on: its mass times its
+  /// gravity this update, down where it stands, shared among the points it stands on and given
+  /// there before the touches are settled — so the floor under a crate pushes back through it,
+  /// and a plank stood on at one end tips.
+  let weigh = (self: mut) -> void => {
+    for i in 0..<self.bodies.len() {
+      let d = self.bodies[i]
+      if !d.driven || !d.alive || d.mass <= 0.0 || d.gravity <= 0.0 { continue }
+      var points = 0
+      for c in self.contacts {
+        if c.standing && (c.a == i || c.b == i) { points += 1 }
+      }
+      if points == 0 { continue }
+      let (ux, uy) = self.up_at(d.x, d.y)
+      let push = d.mass * d.gravity / f32(points)
+      for c in self.contacts {
+        if !c.standing || (c.a != i && c.b != i) { continue }
+        // Down onto the rigid one: `give` gives b the impulse and a its opposite.
+        if c.b == i {
+          self.give(c, ux * push, uy * push)
+        } else { self.give(c, -ux * push, -uy * push) }
+      }
+    }
+  }
+
+  /// Whether bodies `i` and `j` are pinned to each other.
+  let pinned = pure (self, i: i64, j: i64) -> bool =>
+    self.pins.any((p) => (p.a == i && p.b == j) || (p.a == j && p.b == i))
+
+  /// Pin `k`'s two points, each from its body's middle, turned with it, and the bodies — the
+  /// world's ground, still, for -1.
+  let pin_parts = pure (self, k: i64) -> (Body, Body, f32, f32, f32, f32) => {
+    let p = self.pins[k]
+    let a = self.bodies[p.a]
+    let b = if p.b < 0 { Body { GROUND | x: p.bx, y: p.by } } else { self.bodies[p.b] }
+    let (rax, ray) = turned_by(a.angle, p.ax, p.ay)
+    let (rbx, rby) = if p.b < 0 { (0.0, 0.0) } else { turned_by(b.angle, p.bx, p.by) }
+    (a, b, rax, ray, rbx, rby)
+  }
+
+  /// A pass over pin `k`: its two points made to move together, by an impulse at them.
+  let hold_pin = (self: mut, k: i64) -> void => {
+    let (a, b, rax, ray, rbx, rby) = self.pin_parts(k)
+    let avx = a.vx - a.spin * ray
+    let avy = a.vy + a.spin * rax
+    let bvx = b.vx - b.spin * rby
+    let bvy = b.vy + b.spin * rbx
+    let (px, py) = pin_impulse(a, b, rax, ray, rbx, rby, avx - bvx, avy - bvy)
+    self.pin_push(k, a, b, rax, ray, rbx, rby, px, py, false)
+  }
+
+  /// Pin `k`'s two points brought back together where the step left them apart.
+  let close_pin = (self: mut, k: i64) -> void => {
+    let (a, b, rax, ray, rbx, rby) = self.pin_parts(k)
+    let gap_x = (a.x + rax) - (b.x + rbx)
+    let gap_y = (a.y + ray) - (b.y + rby)
+    let (px, py) = pin_impulse(a, b, rax, ray, rbx, rby, gap_x * 0.8, gap_y * 0.8)
+    self.pin_push(k, a, b, rax, ray, rbx, rby, px, py, true)
+  }
+
+  /// Impulse (`px`, `py`) given to pin `k`'s `a` at its point and its opposite to `b` — to
+  /// their speeds, or, `places`, to where they are.
+  let pin_push = (
+    self: mut,
+    k: i64,
+    a: Body,
+    b: Body,
+    rax: f32,
+    ray: f32,
+    rbx: f32,
+    rby: f32,
+    px: f32,
+    py: f32,
+    places: bool
+  ) -> void => {
+    let p = self.pins[k]
+    if a.moves() {
+      let turn = cross(rax, ray, px, py) * a.inverse_inertia
+      if places {
+        self.bodies[p.a].x = a.x + px * a.inverse_mass
+        self.bodies[p.a].y = a.y + py * a.inverse_mass
+        self.bodies[p.a].angle = a.angle + turn
+      } else {
+        self.bodies[p.a].vx = a.vx + px * a.inverse_mass
+        self.bodies[p.a].vy = a.vy + py * a.inverse_mass
+        self.bodies[p.a].spin = a.spin + turn
+      }
+    }
+    if p.b >= 0 && b.moves() {
+      let turn = cross(rbx, rby, px, py) * b.inverse_inertia
+      if places {
+        self.bodies[p.b].x = b.x - px * b.inverse_mass
+        self.bodies[p.b].y = b.y - py * b.inverse_mass
+        self.bodies[p.b].angle = b.angle - turn
+      } else {
+        self.bodies[p.b].vx = b.vx - px * b.inverse_mass
+        self.bodies[p.b].vy = b.vy - py * b.inverse_mass
+        self.bodies[p.b].spin = b.spin - turn
+      }
+    }
   }
 
   /// Whether contact `c` is a driven body standing on a rigid one: the rigid one's push into it
@@ -509,7 +662,7 @@ impl Space {
       b.was_x = b.x
       b.was_y = b.y
       b.was_angle = b.angle
-      if !b.driven && b.alive {
+      if b.moves() && b.alive {
         if let Some(r) = self.ring {
           let dx = r.x - b.x
           let dy = r.y - b.y
@@ -729,7 +882,7 @@ impl Space {
   let touch_bodies = (self: mut, i: i64, j: i64) -> void => {
     let a = self.bodies[i]
     let b = self.bodies[j]
-    if a.driven && b.driven || !a.alive || !b.alive { return }
+    if !a.moves() && !b.moves() || !a.alive || !b.alive || self.pinned(i, j) { return }
     if (a.mask & b.layers) == 0 && (b.mask & a.layers) == 0 { return }
     let dx = b.x - a.x
     let dy = b.y - a.y
@@ -829,13 +982,13 @@ impl Space {
 
   /// Impulse (`px`, `py`) given at contact `c`: to `b`, and its opposite to `a`.
   let give = (self: mut, c: Contact, px: f32, py: f32) -> void => {
-    if c.a >= 0 && !self.bodies[c.a].driven {
+    if c.a >= 0 && self.bodies[c.a].moves() {
       let a = self.bodies[c.a]
       self.bodies[c.a].vx = a.vx - px * a.inverse_mass
       self.bodies[c.a].vy = a.vy - py * a.inverse_mass
       self.bodies[c.a].spin = a.spin - cross(c.ax, c.ay, px, py) * a.inverse_inertia
     }
-    if c.b >= 0 && !self.bodies[c.b].driven {
+    if c.b >= 0 && self.bodies[c.b].moves() {
       let b = self.bodies[c.b]
       self.bodies[c.b].vx = b.vx + px * b.inverse_mass
       self.bodies[c.b].vy = b.vy + py * b.inverse_mass
@@ -861,12 +1014,12 @@ impl Space {
     let p = wrong / mass
     let px = p * c.nx
     let py = p * c.ny
-    if c.a >= 0 && !a.driven {
+    if c.a >= 0 && a.moves() {
       self.bodies[c.a].x = a.x - px * a.inverse_mass
       self.bodies[c.a].y = a.y - py * a.inverse_mass
       self.bodies[c.a].angle = a.angle - cross(c.ax, c.ay, px, py) * a.inverse_inertia
     }
-    if c.b >= 0 && !b.driven {
+    if c.b >= 0 && b.moves() {
       self.bodies[c.b].x = b.x + px * b.inverse_mass
       self.bodies[c.b].y = b.y + py * b.inverse_mass
       self.bodies[c.b].angle = b.angle + cross(c.bx, c.by, px, py) * b.inverse_inertia
@@ -1010,8 +1163,8 @@ let push_mass = pure (a: Body, b: Body, c: Contact, nx: f32, ny: f32) -> f32 => 
   let ra = cross(c.ax, c.ay, nx, ny)
   let rb = cross(c.bx, c.by, nx, ny)
   var sum: f32 = 0.0
-  if !a.driven { sum += a.inverse_mass + a.inverse_inertia * ra * ra }
-  if !b.driven { sum += b.inverse_mass + b.inverse_inertia * rb * rb }
+  if a.moves() { sum += a.inverse_mass + a.inverse_inertia * ra * ra }
+  if b.moves() { sum += b.inverse_mass + b.inverse_inertia * rb * rb }
   sum
 }
 
@@ -1233,4 +1386,48 @@ let clip = pure (
     count += 1
   }
   (count, xs, ys)
+}
+
+/// World point (`x`, `y`) as body `b` holds it: from its middle, unturned.
+let local_of = pure (b: Body, x: f32, y: f32) -> (f32, f32) =>
+  turned_by(-b.angle, x - b.x, y - b.y)
+
+/// (`x`, `y`) turned `angle` radians clockwise on the screen.
+let turned_by = pure (angle: f32, x: f32, y: f32) -> (f32, f32) => {
+  let c = angle.cos()
+  let s = angle.sin()
+  (c * x - s * y, s * x + c * y)
+}
+
+/// The impulse to give a pin's `a` at its point (its opposite to `b`) to undo `ex`, `ey` —
+/// how far `a`'s point moves, or lies, past `b`'s: minus the inverse of the 2×2 matrix of how
+/// an impulse there moves the two points apart, times it. Nothing where neither moves.
+let pin_impulse = pure (
+  a: Body,
+  b: Body,
+  rax: f32,
+  ray: f32,
+  rbx: f32,
+  rby: f32,
+  ex: f32,
+  ey: f32
+) -> (f32, f32) => {
+  var k11: f32 = 0.0
+  var k12: f32 = 0.0
+  var k22: f32 = 0.0
+  if a.moves() {
+    k11 += a.inverse_mass + a.inverse_inertia * ray * ray
+    k12 -= a.inverse_inertia * rax * ray
+    k22 += a.inverse_mass + a.inverse_inertia * rax * rax
+  }
+  if b.moves() {
+    k11 += b.inverse_mass + b.inverse_inertia * rby * rby
+    k12 -= b.inverse_inertia * rbx * rby
+    k22 += b.inverse_mass + b.inverse_inertia * rbx * rbx
+  }
+  let determinant = k11 * k22 - k12 * k12
+  if determinant.abs() < 0.0000001 { return (0.0, 0.0) }
+  let px = -(k22 * ex - k12 * ey) / determinant
+  let py = -(k11 * ey - k12 * ex) / determinant
+  (px, py)
 }

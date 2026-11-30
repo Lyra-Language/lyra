@@ -919,7 +919,13 @@ of Markdown.
   are capped after the solve as well as before, and its `pressed` (how far it is still in them)
   lets a game back it off a jam (`Entity.held_back`); **a driven body standing on a rigid one**
   (its push from below, within 45° of up) pushes nothing — it is lifted and carried instead
-  (`Space.carried`, `Entity.carried_by`), its touch skipped by the solver
+  (`Space.carried`, `Entity.carried_by`), its touch skipped by the solver, and **weighs on it
+  as a force** — its `mass` (`driven`'s, `driven_body`'s density) times its `gravity`, down
+  there, given at the points it stands on before the solve (`weigh`), so a plank tips under it.
+  **A body may be `fixed`** (never moved, of endless mass, met and landed on: `moves()` is the
+  one test, not driven and not fixed) and **pinned** (`Space.pin`, `pin_middle`: a point of one
+  body held to a point of another or of the world, each turning about it, solved with the
+  touches and closed after the move; pinned bodies do not meet) — a seesaw
   (`TestRun_GameBodiesFallTumbleAndRest`, `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a

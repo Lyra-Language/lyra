@@ -1072,13 +1072,14 @@ impl Entity {
   /// A rigid body of it, not yet placed (`Space.add_at` at [body_middle]): its [body_form]
   /// of `density`, with `bounce` and `friction`, pulled by its kind's gravity and — a kind with
   /// none, seen from above — slowed by its kind's friction, on its first collider's layers and
-  /// looking for what it looks for.
+  /// looking for what it looks for; `fixed`, never moved where it is put (a pivot, a peg).
   pub let rigid_body = pure (
     self: ref,
     sides: i64 = 0,
     density: f32 = 0.01,
     bounce: f32 = 0.2,
-    friction: f32 = 0.6
+    friction: f32 = 0.6,
+    fixed: bool = false
   ) -> Body => {
     let made = bodies.body(self.body_form(sides), 0.0, 0.0, density)
     let pulled = self.kind.gravity > 0.0
@@ -1090,15 +1091,19 @@ impl Entity {
       slowing: if pulled { 0.0 } else { self.kind.friction },
       layers: self.body_layers(),
       mask: self.body_mask(),
+      fixed: fixed,
     }
   }
 
   /// A driven body of it — the game moves it, and it pushes rigid ones — not yet placed:
-  /// its [body_form], on its first collider's layers and looking for what it looks for.
-  pub let driven_body = pure (self: ref) -> Body =>
+  /// its [body_form], on its first collider's layers and looking for what it looks for, and
+  /// — of `density` above 0 — weighing on what it stands on, pulled by its kind's gravity.
+  pub let driven_body = pure (self: ref, density: f32 = 0.0) -> Body =>
     Body {
-      bodies.driven(self.body_form(), 0.0, 0.0) | layers: self.body_layers(),
-      mask: self.body_mask()
+      bodies.driven(self.body_form(), 0.0, 0.0, density) |
+      layers: self.body_layers(),
+      mask: self.body_mask(),
+      gravity: self.kind.gravity,
     }
 
   /// Put where its body is: that body's middle at (`x`, `y`), turned `degrees` clockwise —
