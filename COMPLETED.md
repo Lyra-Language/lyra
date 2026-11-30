@@ -9,7 +9,7 @@ Newest first.
 
 ## Dated log
 
-### 11/29/26 — Vega's build with nothing changed, 42 s to 30.5 s
+### 11/29/26 — Vega's build with nothing changed, 42 s to 17.3 s
 
 Measured on a frozen copy of Vega and `std` with a CPU profile (a scratch `lyrac` built
 with `go build -overlay` adding a `pprof` file); every one of the 109 parts byte-identical
@@ -26,8 +26,15 @@ before and after, so the object cache still hits and the program is the same.
   the same set the repeated pass found: 7.3 s to 2 s.
 - **Tried and dropped:** `GOGC` (100 to off) changes nothing — the collector runs beside the
   work, not in its way — and parsing on several cores, once the cache left 0.4 s of parsing.
-- **What is left:** about 10 s checking, 13 s lowering, of which `instantiationSymbol`
-  walking each type argument to the bottom at every call is 9.7 s.
+- **`instantiationSymbol` resolved each argument to the bottom at every call** — 2.3 million
+  calls in Vega, `Maybe<Studio>` walking the whole of `Studio` each time: 9.7 s. Its answers
+  are kept, keyed by `currentLoc`, `specSite` (whole locations: `QualifiedAt` resolves a
+  name by position) and the type spelled with every key, allocation and size
+  (`symbolCacheText`). A resolved struct or data type is spelled by its name and key alone,
+  which is all its symbol reads (`types.IdentityString`); without that, a seventh of the
+  calls were refused and still cost 7 s. A type variable and a function type are refused.
+  30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
+  nine examples (Genesis and SMS among them) byte-identical before and after.
 
 ### 11/29/26 — Rigid bodies for any 2D game, and Vega's rigid entities
 

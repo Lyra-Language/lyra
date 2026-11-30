@@ -1,6 +1,7 @@
 package llvm
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Lyra-Language/lyra/pkg/ast"
@@ -162,7 +163,104 @@ func (l *lowerer) lookupTypeDecl(name string) (*ast.TypeDeclStmt, bool) {
 // An instantiation is registered under this symbol as both key and name: it is already
 // mangled, already unique, and unlike a plain declaration there is no separate "readable"
 // spelling to preserve.
+//
+// **Kept once worked out, by the type as written and where it is asked**: resolving each
+// argument to the bottom (a `Maybe<Studio>` walks the whole of `Studio`) at every call was
+// a third of Vega's lowering (11/29). The answer depends on the type, on `currentLoc` and
+// on `specSite` — whole locations, since a name qualified at a position resolves there
+// (`QualifiedAt`) — and on nothing else, for the shapes [symbolCacheText] spells; any other
+// is worked out every time.
 func (l *lowerer) instantiationSymbol(p types.ParameterizedType) string {
+	text, ok := symbolCacheText(p)
+	if !ok {
+		return l.workOutInstantiationSymbol(p)
+	}
+	key := symbolKey{at: l.currentLoc, site: l.specSite, text: text}
+	if symbol, ok := l.symbols[key]; ok {
+		return symbol
+	}
+	symbol := l.workOutInstantiationSymbol(p)
+	if l.symbols == nil {
+		l.symbols = map[symbolKey]string{}
+	}
+	l.symbols[key] = symbol
+	return symbol
+}
+
+type symbolKey struct {
+	at, site ast.Location
+	text     string
+}
+
+// symbolCacheText spells t with everything its symbol can depend on — every name's key and
+// allocation, a static array's size — when t is made only of shapes held whole by those
+// fields. ok false for any other (a type variable, which a specialization's substitution
+// may settle; a function type, whose parameters carry more than a type): not kept.
+func symbolCacheText(t types.Type) (string, bool) {
+	var b strings.Builder
+	ok := spellForCache(&b, t)
+	return b.String(), ok
+}
+
+func spellForCache(b *strings.Builder, t types.Type) bool {
+	switch v := t.(type) {
+	case types.PrimitiveType:
+		fmt.Fprintf(b, "P%s;", v.Name)
+	case types.UnresolvedType:
+		fmt.Fprintf(b, "U%q%q%q;", v.Name, v.Key, v.Allocation)
+	case types.ParameterizedType:
+		fmt.Fprintf(b, "G%q%q%q%d(", v.Name, v.Key, v.Allocation, len(v.TypeArguments))
+		for _, a := range v.TypeArguments {
+			if !spellForCache(b, a) {
+				return false
+			}
+		}
+		b.WriteString(")")
+	// A struct or data type already resolved is named by its name and key, never its
+	// body (types.IdentityString), and resolveForLayout keeps both.
+	case types.NamedStructType:
+		fmt.Fprintf(b, "N%q%q%q;", v.Name, v.Key, v.Allocation)
+	case types.DataType:
+		fmt.Fprintf(b, "T%q%q%q;", v.Name, v.Key, v.Allocation)
+	case types.TupleType:
+		fmt.Fprintf(b, "(%q%q%q%d", v.Name, v.Key, v.Allocation, len(v.Elements))
+		for _, e := range v.Elements {
+			if !spellForCache(b, e) {
+				return false
+			}
+		}
+		b.WriteString(")")
+	case types.DynamicArrayType:
+		fmt.Fprintf(b, "D%q(", v.Allocation)
+		if !spellForCache(b, v.ElementType) {
+			return false
+		}
+		b.WriteString(")")
+	case types.StaticArrayType:
+		fmt.Fprintf(b, "S%d%q%q(", v.Size, v.SizeVar, v.Allocation)
+		if !spellForCache(b, v.ElementType) {
+			return false
+		}
+		b.WriteString(")")
+	case types.WeakType:
+		b.WriteString("W(")
+		if !spellForCache(b, v.Inner) {
+			return false
+		}
+		b.WriteString(")")
+	case types.RawPointerType:
+		fmt.Fprintf(b, "R%t(", v.IsMut)
+		if !spellForCache(b, v.Pointee) {
+			return false
+		}
+		b.WriteString(")")
+	default:
+		return false
+	}
+	return true
+}
+
+func (l *lowerer) workOutInstantiationSymbol(p types.ParameterizedType) string {
 	// The arguments are **resolved** before they are mangled, because a type alias is
 	// transparent: `alias Idx = i64` does not name a type of its own, so `Maybe<Idx>` and
 	// `Maybe<i64>` are one instantiation and must produce one symbol. Left unresolved, a

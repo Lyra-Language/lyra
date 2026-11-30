@@ -495,6 +495,7 @@ type lowerer struct {
 	// item (a type definition, a function body) rather than threaded, because the
 	// resolved types reaching lowerType carry no location of their own.
 	currentLoc      ast.Location
+	symbols         map[symbolKey]string    // instantiationSymbol's answers (type_identity.go)
 	strLitCount     int                     // counter for unique string-literal global names
 	fmtRune         *ir.Func                // lyra_rune_to_utf8, defined lazily on first rune print
 	utf8Decode      *ir.Func                // lyra_utf8_decode, defined lazily on first string for-in
