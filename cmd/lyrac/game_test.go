@@ -911,7 +911,7 @@ func readPPM(t *testing.T, shot string) ppm {
 	if err != nil || n != 3 || maxval != 255 {
 		t.Fatalf("not a PPM: %v", err)
 	}
-	header := []byte(fmt.Sprintf("P6\n%d %d\n255\n", p.w, p.h))
+	header := fmt.Appendf(nil, "P6\n%d %d\n255\n", p.w, p.h)
 	if !bytes.HasPrefix(data, header) || len(data) != len(header)+p.w*p.h*3 {
 		t.Fatalf("a PPM of %d bytes for %dx%d", len(data), p.w, p.h)
 	}

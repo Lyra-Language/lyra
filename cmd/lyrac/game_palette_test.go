@@ -25,7 +25,7 @@ func TestRun_GameFadesTheScreen(t *testing.T) {
 		{"palette.start_fade_to(0xFFFFFF, 4)\n  if stepped() != 4 { return 3 }\n  palette.start_fade_back(4)\n  if stepped() != 4 { return 4 }", [3]byte{255, 0, 0}, "faded to white and back a step an update"},
 	} {
 		src := filepath.Join(t.TempDir(), "main.lyra")
-		if err := os.WriteFile(src, []byte(fmt.Sprintf(`import std.game.screen
+		if err := os.WriteFile(src, fmt.Appendf(nil, `import std.game.screen
 import std.game.palette
 import std.game.sprites
 
@@ -58,7 +58,7 @@ let stepped = () -> i64 => {
   if !palette.step_fade() { return -2 }
   steps
 }
-`, c.fades)), 0o644); err != nil {
+`, c.fades), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		frame := playGame(t, src, "--frames", "20")
