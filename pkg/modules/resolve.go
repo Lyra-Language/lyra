@@ -78,10 +78,17 @@ type Unit struct {
 // diagnostics rather than returned as errors: they are the user's mistakes, and
 // reporting them alongside the rest means a compile shows all of them at once.
 func Resolve(entryFile string, roots []string, opts Options) ([]Unit, []diag.Diagnostic) {
+	// **A cache for this resolve at least**: a module already visited is found again, and
+	// loaded again, at every later import of it (visit skips it only after), so without one
+	// each `import std.io` parsed std/io afresh: Vega's resolve took 5.5 s, 0.6 s with it (11/29).
+	cache := opts.ParseCache
+	if cache == nil {
+		cache = NewParseCache()
+	}
 	r := &resolver{
 		roots:      roots,
 		overlay:    cleanOverlay(opts.Overlay),
-		parseCache: opts.ParseCache,
+		parseCache: cache,
 		byPath:     map[string]bool{},
 		onStack:    map[string]bool{},
 	}

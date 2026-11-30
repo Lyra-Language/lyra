@@ -9,6 +9,26 @@ Newest first.
 
 ## Dated log
 
+### 11/29/26 — Vega's build with nothing changed, 42 s to 30.5 s
+
+Measured on a frozen copy of Vega and `std` with a CPU profile (a scratch `lyrac` built
+with `go build -overlay` adding a `pprof` file); every one of the 109 parts byte-identical
+before and after, so the object cache still hits and the program is the same.
+
+- **A module was parsed again at every import of it.** `visit` skips a module already
+  emitted only after `resolveImport` has loaded it, and `load` parsed the file each time, so
+  each `import std.io` parsed `std/io` afresh. `Resolve` now gives itself a `ParseCache` when
+  its caller passes none (the language server always did): resolving 5.5 s to 0.6 s.
+- **`copyLargeAggregates` built every function's users six times or more**, once a rewrite
+  and once a round of `dropDeadValues`, though most functions move no large value. The four
+  rewrites are passed over where `movesLargeAggregates` finds no large load or store, and
+  `dropDeadValues` counts uses once and works through what each removal leaves unused —
+  the same set the repeated pass found: 7.3 s to 2 s.
+- **Tried and dropped:** `GOGC` (100 to off) changes nothing — the collector runs beside the
+  work, not in its way — and parsing on several cores, once the cache left 0.4 s of parsing.
+- **What is left:** about 10 s checking, 13 s lowering, of which `instantiationSymbol`
+  walking each type argument to the bottom at every call is 9.7 s.
+
 ### 11/29/26 — Rigid bodies for any 2D game, and Vega's rigid entities
 
 `std.game.bodies` made general, and the bridge Vega's generated scenes stand on.

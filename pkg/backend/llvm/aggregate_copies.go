@@ -36,14 +36,39 @@ func copyLargeAggregates(m *ir.Module) {
 		if len(f.Blocks) == 0 {
 			continue
 		}
-		readFieldsAlone(f)
-		storeFieldsInPlace(m, f)
-		copyWithMemcpy(m, f)
-		snapshotStoredLoads(m, f)
+		// Each rewrite starts from a large load or a large store, so a function with
+		// neither — most of a program — is passed over: building its users four times
+		// over was a fifth of Vega's lowering (11/29).
+		if movesLargeAggregates(f) {
+			readFieldsAlone(f)
+			storeFieldsInPlace(m, f)
+			copyWithMemcpy(m, f)
+			snapshotStoredLoads(m, f)
+		}
 		dropDeadValues(f)
 		allocasFirst(f)
 		unnumber(f)
 	}
+}
+
+// movesLargeAggregates is whether f loads or stores a large value, volatile or not: what
+// each of the four rewrites in [copyLargeAggregates] needs before it changes anything.
+func movesLargeAggregates(f *ir.Func) bool {
+	for _, block := range f.Blocks {
+		for _, inst := range block.Insts {
+			switch in := inst.(type) {
+			case *ir.InstLoad:
+				if isLarge(in.ElemType) {
+					return true
+				}
+			case *ir.InstStore:
+				if isLarge(in.Src.Type()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // allocasFirst moves the entry block's fixed-size allocas ahead of its code. The lowering adds
@@ -327,23 +352,66 @@ func loadedSince(insts []ir.Instruction, ld *ir.InstLoad) int {
 // dropDeadValues removes what the rewrites left unused — the values a chain put together,
 // the whole loads fields were read from, the addresses no store took — until none is left.
 // Only instructions that do nothing but make a value: a non-volatile load among them.
+//
+// Uses are counted once and an instruction's removal takes its operands' uses away, so what
+// its removal leaves unused goes too — the set a pass repeated until it removed nothing
+// would find, without building every value's users again each time round.
 func dropDeadValues(f *ir.Func) {
-	for {
-		users := usersOf(f)
-		removed := false
-		for _, block := range f.Blocks {
-			kept := block.Insts[:0]
-			for _, inst := range block.Insts {
-				if v, ok := inst.(value.Value); ok && len(users[v]) == 0 && onlyMakesAValue(inst) {
-					removed = true
-					continue
-				}
+	uses := map[value.Value]int{}
+	for _, block := range f.Blocks {
+		for _, inst := range block.Insts {
+			eachOperand(inst, func(v value.Value) { uses[v]++ })
+		}
+		eachOperand(block.Term, func(v value.Value) { uses[v]++ })
+	}
+	dead := map[ir.Instruction]bool{}
+	var work []ir.Instruction
+	kill := func(inst ir.Instruction) {
+		if v, ok := inst.(value.Value); ok && uses[v] == 0 && !dead[inst] && onlyMakesAValue(inst) {
+			dead[inst] = true
+			work = append(work, inst)
+		}
+	}
+	for _, block := range f.Blocks {
+		for _, inst := range block.Insts {
+			kill(inst)
+		}
+	}
+	for len(work) > 0 {
+		inst := work[len(work)-1]
+		work = work[:len(work)-1]
+		eachOperand(inst, func(v value.Value) {
+			uses[v]--
+			if op, ok := v.(ir.Instruction); ok {
+				kill(op)
+			}
+		})
+	}
+	if len(dead) == 0 {
+		return
+	}
+	for _, block := range f.Blocks {
+		kept := block.Insts[:0]
+		for _, inst := range block.Insts {
+			if !dead[inst] {
 				kept = append(kept, inst)
 			}
-			block.Insts = kept
 		}
-		if !removed {
-			return
+		block.Insts = kept
+	}
+}
+
+// eachOperand calls use with each value user uses, once for each time it is an operand — an
+// argument with attributes counted as the value it wraps too, as [usersOf] counts it.
+func eachOperand(user any, use func(value.Value)) {
+	ops, ok := user.(interface{ Operands() []*value.Value })
+	if !ok {
+		return
+	}
+	for _, op := range ops.Operands() {
+		use(*op)
+		if arg, ok := (*op).(*ir.Arg); ok {
+			use(arg.Value)
 		}
 	}
 }
@@ -380,19 +448,9 @@ func fieldAddress(ptr value.Value, ty lltypes.Type, indices []uint64) (*ir.InstG
 // each time it is an operand.
 func usersOf(f *ir.Func) map[value.Value][]any {
 	users := map[value.Value][]any{}
+	// An argument with attributes (`zeroext`) is the value wrapped: its use is the value's.
 	add := func(user any) {
-		ops, ok := user.(interface{ Operands() []*value.Value })
-		if !ok {
-			return
-		}
-		for _, op := range ops.Operands() {
-			users[*op] = append(users[*op], user)
-			// An argument with attributes (`zeroext`) is the value wrapped: its use is the
-			// value's.
-			if arg, ok := (*op).(*ir.Arg); ok {
-				users[arg.Value] = append(users[arg.Value], user)
-			}
-		}
+		eachOperand(user, func(v value.Value) { users[v] = append(users[v], user) })
 	}
 	for _, block := range f.Blocks {
 		for _, inst := range block.Insts {
