@@ -9,6 +9,31 @@ Newest first.
 
 ## Dated log
 
+### 11/29/26 — Rigid bodies for any 2D game, and Vega's rigid entities
+
+`std.game.bodies` made general, and the bridge Vega's generated scenes stand on.
+
+- **Gravity is a body's, its way the space's.** A platformer pulls down, a planet towards its
+  middle, a game seen from above not at all — there a crate shoved needs `slowing`, the
+  floor's friction, which nothing pressing it onto a floor would give, so it slides to a stop.
+- **Bodies meet by layers, as colliders do**: either looking for the other is enough, so a
+  crate that looks for the player is pushed by a hero who looks only for the ground.
+- **The map's own colliders are ground** (`step_with`). Vega's banded tables repeat a shape in
+  every band it reaches, which would double its contacts, so Vega writes them once each for
+  physics (`<MAP>_BODY_COLLIDERS`). Round a planet a wide one is bent a tile at a time, its
+  joins closed.
+- **Entities stay in the map; bodies are placed and read through it** (`add_at`, `drive_at`,
+  `map_place`), so one generated `step_bodies` serves a flat scene and a planet. An entity's
+  body is its first collider's box, its middle that collider's (`std.game.entity`'s bridge),
+  and `ride` shows it there turned by the body's angle from the ground.
+- **A driven turn goes the short way round**: the ground's angle jumps from 360 to 0 at a
+  planet's seam, and the hero crossing it spun what he touched a whole turn.
+- **A jam fired things into the sky.** Vega's planet: the hero pushed a pile into the cave's
+  shaft and walked on into it. Of endless mass, he left the solver one way out for what was
+  between him and the far wall, up, at whatever speed it took: the cap was applied only before
+  the solve. Capped after it too, and the hero is told how far he still presses (`pressed`),
+  so the scene backs him off (`held_back`) — the same gives him a crate to stand on.
+
 ### 11/29/26 — Rigid bodies: things that tumble on a planet
 
 `std.game.bodies`, for Vega's round worlds: crates, balls and polygons pulled towards a

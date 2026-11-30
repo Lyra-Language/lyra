@@ -893,16 +893,24 @@ of Markdown.
   (`std.game.art`'s entity drawing asks it), and `sees` counts the turned screen's corners
   (`TestRun_GameRingPlanesWrapRoundAPlanet`, `TestRun_GamePlanetPlaysItself`,
   `examples/game/planet.lyra`);
-  **rigid bodies** (`std.game.bodies`): circles, boxes and regular polygons with mass and
-  spin in a `Space`, pulled down or towards a `Ring`'s middle, colliding with each other and
-  with a map's tiles (`std.game.collision`'s tables, each collider's box; one-way ones passed
-  through) — **in the world, not the unrolled map**: each tile near a body placed where the
-  ring draws it. Solved by sequential impulses with friction and a bounce, **warm-started**
-  from the last step's contacts (without it a pile creeps), then pushed apart past a slop. **A
-  tile's side against a full neighbour never pushes** (`Placed.open`, `leaves_through`): a
-  join between tiles otherwise kicks what rests across it. A **driven** body (`drive`) is the
-  game's — a hero placed each update — and pushes the rest (`TestRun_GameBodiesFallTumbleAndRest`,
-  `examples/game/planet.lyra`);
+  **rigid bodies** (`std.game.bodies`), for any 2D game: circles, boxes and regular polygons
+  with mass and spin in a `Space`, each pulled by its own `gravity` along the space's way down
+  (`down_x`/`down_y`) or towards a `Ring`'s middle, slowed by its `slowing` (a game seen from
+  above), meeting other bodies by `layers`/`mask` as colliders do and landing on a map's tiles
+  and its own colliders (`step_with`; one-way ones passed through) — **in the world, not the
+  unrolled map**: each tile near a body placed where the ring draws them. **A game living in the
+  map places and reads bodies there** (`add_at`, `drive_at`, `map_place`: the same calls flat
+  and round), and **an entity may be a body's picture** (`std.game.entity`'s `rigid_body`,
+  `driven_body`, `body_middle`, `ride`: its first collider's box the shape) — what Vega's
+  generated `step_bodies` does. Solved by sequential impulses with friction and a bounce,
+  **warm-started** from the last step's contacts (without it a pile creeps), then pushed apart
+  past a slop. **A tile's side against a full neighbour never pushes** (`Placed.open`,
+  `leaves_through`): a join between tiles otherwise kicks what rests across it. A **driven**
+  body (`drive`, turning the short way round) is the game's — a hero placed each update — and
+  pushes the rest; **what it squeezes against the ground is pushed out however hard**, so speeds
+  are capped after the solve as well as before, and its `pressed` (how far it is still in them)
+  lets a game back it off a jam (`Entity.held_back`, standing on what it came down onto)
+  (`TestRun_GameBodiesFallTumbleAndRest`, `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a
   pause while the app is away, and `--ppm` sampling the game's own pixels back out of the

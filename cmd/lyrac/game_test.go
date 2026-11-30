@@ -1280,17 +1280,23 @@ let main = () -> u8 => {
 // landing upright, one over a ledge's edge tipping off it onto a side, a ball over a join
 // between tiles staying where it landed, a box resting on a box, and a box shoved along the
 // floor sliding over the joins without catching and stopping; a driven body pushing a box
-// along; and on a planet, things falling from above, its side and beneath towards its middle
-// and resting on its ground.
+// along; on a planet, things falling from above, its side and beneath towards its middle and
+// resting on its ground; seen from above, a crate shoved sliding to a stop; bodies on layers
+// neither looks for passing through each other, and one out of play staying put; a map's own
+// colliders as ground, flat and bent round a planet; a body placed and read in the map; an
+// entity as a body's picture (std.game.entity's bridge); a driven turn the short way round; and a
+// driven body walked into a crate against a wall pressing into it, nothing squeezed out faster
+// than the cap, and an entity backed off.
 func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import std.game.bodies
-import std.game.bodies.{ Space }
+import std.game.bodies.{ Space, Body }
 import std.game.ring.{ Ring }
 import std.game.collision.{ Shape, Collider }
+import std.game.entity.{ Animation, EntityKind }
 
 const SOLID: Shape = Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }
 const STARTS: [3]u32 = #[0, 0, 1]
@@ -1366,6 +1372,92 @@ let main = () -> u8 => {
   if !near(from_middle(world.bodies[side].x, world.bodies[side].y), 164.0, 0.3) { return 31 }
   if !near(from_middle(world.bodies[under].x, world.bodies[under].y), 165.0, 0.3) { return 32 }
   if world.bodies[under].y < 400.0 || world.bodies[side].x < 400.0 { return 33 }
+
+  // Seen from above: nothing pulls, and a crate shoved slides to a stop.
+  var floor = Space {}
+  let shoved = floor.add(Body { bodies.body(crate, 50.0, 50.0) | gravity: 0.0, slowing: 0.1, vx: 3.0 })
+  for _ in 0..<60 { floor.step_alone() }
+  let s = floor.bodies[shoved]
+  if !near(s.vx, 0.0, 0.0001) || !near(s.x, 50.0 + 45.0, 2.0) || !near(s.y, 50.0, 0.0001) { return 40 }
+  // Bodies on layers neither looks for pass through each other; one out of play stays put.
+  var apart = Space {}
+  apart.add(Body { bodies.body(crate, 100.0, 56.0) | layers: 2, mask: 1 })
+  let through = apart.add(Body { bodies.body(crate, 100.0, 20.0) | layers: 2, mask: 1 })
+  let asleep = apart.add(Body { bodies.body(crate, 160.0, 20.0) | alive: false })
+  for _ in 0..<120 { apart.step(cells, 20, 0, STARTS, SHAPES) }
+  if !near(apart.bodies[through].y, 56.0, 0.3) { return 41 }
+  if !near(apart.bodies[asleep].y, 20.0, 0.0001) { return 42 }
+  // A map with no solid tiles, its own collider a platform: a box lands on it.
+  let empty: [200]u32 = #[0; 200]
+  let platform: [1]Collider = #[Collider { shape: Shape { x: 0.0, y: 64.0, width: 160.0, height: 8.0 }, layers: 1, mask: 0 }]
+  var own = Space {}
+  let landed = own.add(bodies.body(crate, 80.0, 20.0))
+  for _ in 0..<120 { own.step_with(empty, 20, 0, STARTS, SHAPES, platform) }
+  if !near(own.bodies[landed].y, 56.0, 0.3) || !near(own.bodies[landed].angle, 0.0, 0.01) { return 43 }
+  // Round a planet, the map's own collider all the way round, bent a tile at a time.
+  let ground: [1]Collider = #[Collider { shape: Shape { x: 0.0, y: 64.0, width: 1008.0, height: 8.0 }, layers: 1, mask: 0 }]
+  let no_cells: [3528]u32 = #[0; 3528]
+  var round = Space { ring: Some(Ring { x: 400.0, y: 400.0, radius: 224.0, columns: 126 }) }
+  let dropped = round.add(bodies.body(bodies.box(12.0, 12.0), 400.0, 170.0))
+  let beside = round.add_at(bodies.body(bodies.box(12.0, 12.0), 0.0, 0.0), 300.0, 30.0)
+  for _ in 0..<300 { round.step_with(no_cells, 126, 0, STARTS, SHAPES, ground) }
+  if !near(from_middle(round.bodies[dropped].x, round.bodies[dropped].y), 166.0, 0.3) { return 44 }
+  // Placed and read in the map: it falls straight down its column and rests upright there.
+  let (mx, my, turned) = round.map_place(beside)
+  if !near(mx, 300.0, 0.3) || !near(my, 58.0, 0.3) || !near(turned, 0.0, 0.5) { return 45 }
+
+  // An entity as a body's picture: its first collider's box, landing on the floor.
+  let still = Animation { sprite: 0, first: 0, count: 1, total: 1, looping: false }
+  let none = Collider { shape: Shape { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, layers: 0, mask: 0 }
+  let hull = Collider { shape: Shape { x: 1.0, y: 2.0, width: 14.0, height: 14.0 }, layers: 4, mask: 1 }
+  let kind = EntityKind {
+    width: 16.0,
+    height: 16.0,
+    animation: still,
+    colliders: #[hull, none, none, none],
+    collider_count: 1,
+    max_speed: 0.0,
+    acceleration: 0.0,
+    friction: 0.0,
+    gravity: 0.25,
+  }
+  var crate_entity = kind.spawn(112.0, 20.0)
+  var flat = Space {}
+  let (bx, by) = crate_entity.body_middle()
+  let held = flat.add_at(crate_entity.rigid_body(), bx, by)
+  if flat.bodies[held].layers != 4 || flat.bodies[held].mask != 1 || !near(flat.bodies[held].gravity, 0.25, 0.0) { return 50 }
+  for _ in 0..<120 { flat.step(cells, 20, 0, STARTS, SHAPES) }
+  let (rx, ry, rd) = flat.map_place(held)
+  crate_entity.ride(rx, ry, rd)
+  if !near(crate_entity.x(), 112.0, 0.3) || !near(crate_entity.y(), 48.0, 0.3) || !near(crate_entity.angle, 0.0, 0.5) { return 51 }
+  if crate_entity.body_form(6).corners != 6 { return 52 }
+  // A driven body turned from just short of a whole turn to just past it turns the short way.
+  var turning = Body { bodies.driven(crate, 0.0, 0.0) | angle: 6.27 }
+  turning.drive(0.0, 0.0, 0.01)
+  if !near(turning.spin, 0.0232, 0.001) { return 53 }
+  // Walked into a crate against a wall, a driven body presses into what cannot give way, and
+  // nothing is squeezed out faster than half a tile an update; an entity backs off it.
+  var walled = cells
+  for row in 6..<8 { walled[row * 20 + 15] = 1 }
+  var jam = Space {}
+  let boxed = jam.add(bodies.body(crate, 112.0, 56.0))
+  let walker = jam.add(bodies.driven(bodies.box(10.0, 14.0), 80.0, 57.0))
+  var most: f32 = 0.0
+  for k in 0..<30 {
+    jam.bodies[walker].drive(80.0 + 2.0 * f32(k), 57.0, 0.0)
+    jam.step(walled, 20, 0, STARTS, SHAPES)
+    most = most.max(jam.bodies[walker].pressed)
+    let squeezed = jam.bodies[boxed]
+    if (squeezed.vx * squeezed.vx + squeezed.vy * squeezed.vy).sqrt() > 4.01 { return 54 }
+  }
+  if most < 1.0 { return 55 }
+  var walking = kind.spawn(48.0, 40.0)
+  walking.fx = 50.0
+  walking.vx = 2.0
+  walking.held_back(0.5)
+  if !near(walking.x(), 50.0, 0.0) { return 56 }
+  walking.held_back(2.0)
+  if !near(walking.x(), 48.0, 0.0) || !near(walking.vx, 0.0, 0.0) { return 57 }
   0
 }
 `), 0o644); err != nil {

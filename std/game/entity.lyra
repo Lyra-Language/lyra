@@ -40,11 +40,19 @@ module std.game.entity
 //! update before, and `std.game.screen` draws them sliding between the two. Put somewhere
 //! ([place]), it does not slide there.
 //!
+//! **An entity may be a rigid body's picture** ([rigid_body], [ride]): a crate that tumbles
+//! is an entity shown where `std.game.bodies` has its body, turned with it, so it is drawn,
+//! animated and met as any entity; one the game moves pushes bodies by a driven one
+//! ([driven_body]). The body's shape is its first collider's (an ellipse a circle) and its
+//! middle that collider's middle.
+//!
 //! **A path is followed, not steered** ([give_path], [follow_path]): Vega bakes the curve
 //! drawn in its scene editor into points [PATH_STEP] pixels apart, and an entity goes along
 //! them at its kind's top speed, as on a console.
 
 import std.game.collision.{ Shape, Collider, TILE }
+import std.game.bodies
+import std.game.bodies.{ Body, Form }
 import std.game.sprites
 
 /// An animation of a sprite: where its steps are in the game's step table, how many, how
@@ -1041,3 +1049,99 @@ let nonzero = pure (v: f32) -> bool => v < 0.0 || v > 0.0
 /// `v` moved `step` towards `target`, never past it.
 let toward = pure (v: f32, target: f32, step: f32) -> f32 =>
   if v < target { (v + step).min(target) } else { (v - step).max(target) }
+
+// ── Rigid bodies ───────────────────────────────────────────────────────────────────────
+
+impl Entity {
+  /// The shape of a body of it: its first collider's box — a circle where that is an
+  /// ellipse, or a regular polygon of `sides` (3 or more) fitting inside it — else its size.
+  pub let body_form = pure (self: ref, sides: i64 = 0) -> Form => {
+    let s = self.body_shape()
+    let across = s.width.min(s.height)
+    if sides >= 3 { return bodies.regular(sides, across / 2.0) }
+    if s.ellipse { bodies.circle(across / 2.0) } else { bodies.box(s.width, s.height) }
+  }
+
+  /// Where the middle of a body of it is, in the world (or the map it moves in): its first
+  /// collider's middle.
+  pub let body_middle = pure (self: ref) -> (f32, f32) => {
+    let s = self.body_shape()
+    (self.fx + s.x + s.width / 2.0, self.fy + s.y + s.height / 2.0)
+  }
+
+  /// A rigid body of it, not yet placed (`Space.add_at` at [body_middle]): its [body_form]
+  /// of `density`, with `bounce` and `friction`, pulled by its kind's gravity and — a kind with
+  /// none, seen from above — slowed by its kind's friction, on its first collider's layers and
+  /// looking for what it looks for.
+  pub let rigid_body = pure (
+    self: ref,
+    sides: i64 = 0,
+    density: f32 = 0.01,
+    bounce: f32 = 0.2,
+    friction: f32 = 0.6
+  ) -> Body => {
+    let made = bodies.body(self.body_form(sides), 0.0, 0.0, density)
+    let pulled = self.kind.gravity > 0.0
+    Body {
+      made |
+      bounce: bounce,
+      friction: friction,
+      gravity: self.kind.gravity,
+      slowing: if pulled { 0.0 } else { self.kind.friction },
+      layers: self.body_layers(),
+      mask: self.body_mask(),
+    }
+  }
+
+  /// A driven body of it — the game moves it, and it pushes rigid ones — not yet placed:
+  /// its [body_form], on its first collider's layers and looking for what it looks for.
+  pub let driven_body = pure (self: ref) -> Body =>
+    Body {
+      bodies.driven(self.body_form(), 0.0, 0.0) | layers: self.body_layers(),
+      mask: self.body_mask()
+    }
+
+  /// Put where its body is: that body's middle at (`x`, `y`), turned `degrees` clockwise —
+  /// what `Space.map_place` answers — sliding there from where it was. Its own speed is left
+  /// alone; the body's is the body's.
+  pub let ride = (self: mut, x: f32, y: f32, degrees: f32) -> void => {
+    let s = self.body_shape()
+    self.was_x = self.fx
+    self.was_y = self.fy
+    self.fx = x - s.x - s.width / 2.0
+    self.fy = y - s.y - s.height / 2.0
+    self.angle = degrees
+  }
+
+  /// Backed off a pile its driven body walked into and could not move — its body's `pressed`
+  /// past a pixel — to where its last move started: stopped across, and coming down onto it,
+  /// standing on it.
+  pub let held_back = (self: mut, pressed: f32) -> void => {
+    if pressed <= 1.0 { return }
+    if self.fy > self.was_y {
+      self.on_floor = true
+      self.vy = 0.0
+    }
+    if self.fx < self.was_x || self.fx > self.was_x { self.vx = 0.0 }
+    self.fx = self.was_x
+    self.fy = self.was_y
+  }
+
+  /// The box its body is made from: its first collider's shape, facing as it does, else its
+  /// whole size.
+  let body_shape = pure (self: ref) -> Shape => {
+    if self.kind.collider_count <= 0 {
+      return Shape { x: 0.0, y: 0.0, width: self.kind.width, height: self.kind.height }
+    }
+    let s = self.kind.colliders[0].shape
+    if self.mirrored { s.mirrored(self.kind.width) } else { s }
+  }
+
+  /// Its first collider's layers, every layer with none.
+  let body_layers = pure (self: ref) -> u32 =>
+    if self.kind.collider_count > 0 { self.kind.colliders[0].layers } else { 0xFFFFFFFF }
+
+  /// What its first collider looks for, every layer with none.
+  let body_mask = pure (self: ref) -> u32 =>
+    if self.kind.collider_count > 0 { self.kind.colliders[0].mask } else { 0xFFFFFFFF }
+}

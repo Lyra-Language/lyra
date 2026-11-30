@@ -1,8 +1,10 @@
 module std.game.bodies
 //! Things that fall, bounce, slide and tumble: rigid bodies — circles, boxes and regular
-//! polygons with a mass and a spin — pulled down, or towards a planet's middle
-//! (`std.game.ring`), landing on a map's tiles and on each other. A box pushed off a ledge
-//! turns as it goes over the edge; a ball rolls.
+//! polygons with a mass and a spin — for any 2D game: pulled down a platformer's screen, along
+//! any way a game says, towards a planet's middle (`std.game.ring`), or not at all in a game
+//! seen from above, where a crate pushed slides to a stop. They land on a map's tiles and its
+//! own colliders and on each other; a box pushed off a ledge turns as it goes over the edge,
+//! and a ball rolls.
 //!
 //! ```
 //! import std.game.bodies
@@ -18,17 +20,30 @@ module std.game.bodies
 //! sprites.add(space.bodies[crate].shown(CRATE_PICTURE, view.x, view.y))
 //! ```
 //!
-//! **Bodies live in the world**, not the unrolled map: their place is their middle — their
-//! mass's — in world pixels, their `angle` radians clockwise, their speeds pixels and radians
-//! an update. On a planet the map's tiles are found where the ring draws them, each a
-//! four-cornered shape bent round it (a tile's top a chord of its arc), so a body lands on the
-//! ground the player sees. A flat map's top-left is the world's.
+//! **Bodies live in the world**: their place is their middle — their mass's — in world
+//! pixels, their `angle` radians clockwise, their speeds pixels and radians an update. On a
+//! flat map the world and the map are one. On a planet they are not — the unrolled map's
+//! columns widen with height, so a turning shape would stretch in it — and the map's tiles are
+//! found where the ring draws them, each a four-cornered shape bent round it (a tile's top a
+//! chord of its arc), so a body lands on the ground the player sees. **A game living in the
+//! map** — `std.game.entity`'s entities, which a planet's camera bends — places and reads
+//! bodies there: [Space.add_at], [Space.drive_at] and [Space.map_place] take and give the
+//! map's points and turns from its ground, the same calls on a flat map and a round one.
+//!
+//! **What pulls a body is its own** (`gravity`, pixels an update each update; 0 for a game
+//! seen from above) and **the way is the space's**: towards its ring's middle, else along
+//! (`down_x`, `down_y`). A body's `slowing` takes that much off its speed each update, the
+//! floor's friction when nothing pulls it down onto one.
 //!
 //! **A map's tiles are solid where their colliders are** — the tables `std.game.collision`'s
 //! map functions take, each collider's box (an ellipse counted as its box) on layers the
-//! body's `mask` looks for. One-way colliders are passed through. A tile's side against a
-//! neighbour that fills its own cell is inside the ground and never pushes, so a box slides
-//! along a floor of many tiles without catching at their joins.
+//! body's `mask` looks for — and so are the map's own colliders ([Space.step_with]). One-way
+//! colliders are passed through. A tile's side against a neighbour that fills its own cell is
+//! inside the ground and never pushes, so a box slides along a floor of many tiles without
+//! catching at their joins.
+//!
+//! **Bodies meet as colliders do**, by layers: two touch when either's `mask` looks for one of
+//! the other's `layers`. One out of play (`alive` false) meets nothing and does not move.
 //!
 //! **A driven body is moved by the game** ([driven], [Body.drive]) — a hero walking the
 //! unrolled map, placed in the world each update — and pushes the others as something of
@@ -142,9 +157,11 @@ impl Form {
 
 /// A rigid body: its form, its middle in the world, turned `angle` radians clockwise, and its
 /// speeds — pixels and radians an update. `bounce` is how much of a landing's speed comes back
-/// (0 to 1), `friction` how much it grips. `mask` is the map's collision layers it lands on.
-/// `driven`, the game moves it ([Body.drive]). `was_x`, `was_y` and `was_angle` are where the
-/// last step found it, for drawing between updates.
+/// (0 to 1), `friction` how much it grips. `gravity` is its pull, pixels an update each update,
+/// and `slowing` the speed it loses each update, pixels an update. It is on collision
+/// `layers` and looks for `mask` — the map's layers it lands on, and other bodies'. `driven`,
+/// the game moves it ([Body.drive]); not `alive`, it is out of play. `was_x`, `was_y` and
+/// `was_angle` are where the last step found it, for drawing between updates.
 pub struct Body {
   form: Form,
   x: f32,
@@ -157,8 +174,16 @@ pub struct Body {
   inverse_inertia: f32 = 0.0,
   bounce: f32 = 0.2,
   friction: f32 = 0.6,
+  gravity: f32 = 0.25,
+  slowing: f32 = 0.0,
+  layers: u32 = 1,
   mask: u32 = 0xFFFFFFFF,
   driven: bool = false,
+  alive: bool = true,
+  /// A driven body's: how far it was still pressed into rigid bodies after the last step —
+  /// a pile it walked into that could not give way. A game backs it off past a pixel or so
+  /// (`std.game.entity`'s `held_back`).
+  pressed: f32 = 0.0,
   was_x: f32 = 0.0,
   was_y: f32 = 0.0,
   was_angle: f32 = 0.0,
@@ -189,10 +214,24 @@ impl Body {
   pub let drive = (self: mut, x: f32, y: f32, angle: f32) -> void => {
     self.vx = x - self.x
     self.vy = y - self.y
-    self.spin = angle - self.angle
+    // The short way round: a turn from 359 degrees to 1 is two, not 358.
+    let turned = angle - self.angle
+    self.spin = turned - TURN * f32((turned / TURN + 0.5).floor())
     self.x = x
     self.y = y
     self.angle = angle
+  }
+
+  /// Its speed held to `top` pixels an update, and its spin to a quarter turn's worth of
+  /// radians over its reach: none faster than half a tile, so none passes through one.
+  let limit = (self: mut, top: f32) -> void => {
+    let speed = (self.vx * self.vx + self.vy * self.vy).sqrt()
+    if speed > top {
+      self.vx = self.vx * top / speed
+      self.vy = self.vy * top / speed
+    }
+    let most = top / self.form.reach().max(1.0)
+    self.spin = self.spin.clamp(-most, most)
   }
 
   /// Its turn in degrees clockwise, as a sprite's.
@@ -236,14 +275,15 @@ pub struct Contact {
   friction: f32 = 0.0,
 }
 
-/// The bodies and what pulls them: `gravity` pixels an update each update, towards `ring`'s
-/// middle where there is one, else down. A map's tiles are `tile_size` (a ring's own on a
-/// planet). `ground_friction` and `ground_bounce` are the map's. `contacts` are the last
-/// step's touches.
+/// The bodies and the way they are pulled: towards `ring`'s middle where there is one, else
+/// along (`down_x`, `down_y`) — down the screen unless a game says otherwise. A map's tiles
+/// are `tile_size` (a ring's own on a planet). `ground_friction` and `ground_bounce` are the
+/// map's. `contacts` are the last step's touches.
 pub struct Space {
   bodies: []Body = [],
-  gravity: f32 = 0.25,
   ring: Maybe<Ring> = None,
+  down_x: f32 = 0.0,
+  down_y: f32 = 1.0,
   tile_size: f32 = 8.0,
   ground_friction: f32 = 0.8,
   ground_bounce: f32 = 0.1,
@@ -257,6 +297,55 @@ impl Space {
     self.bodies.len() - 1
   }
 
+  /// `b` put in the space with its middle at (`x`, `y`) of the map, turned `degrees` from
+  /// the ground there ([world_at]): its index in `bodies`.
+  pub let add_at = (self: mut, b: Body, x: f32, y: f32, degrees: f32 = 0.0) -> i64 => {
+    let (wx, wy) = self.world_at(x, y)
+    let angle = degrees / DEGREES_PER_RADIAN + self.ground_turn(x)
+    self.add(Body {
+      b | x: wx,
+      y: wy,
+      angle: angle,
+      was_x: wx,
+      was_y: wy,
+      was_angle: angle
+    })
+  }
+
+  /// Driven body `i` put with its middle at (`x`, `y`) of the map, turned `degrees` from the
+  /// ground there ([Body.drive]): what it walks into is pushed along.
+  pub let drive_at = (self: mut, i: i64, x: f32, y: f32, degrees: f32 = 0.0) -> void => {
+    let (wx, wy) = self.world_at(x, y)
+    self.bodies[i].drive(wx, wy, degrees / DEGREES_PER_RADIAN + self.ground_turn(x))
+  }
+
+  /// Where body `i`'s middle is in the map, and how far it is turned from the ground there in
+  /// degrees clockwise: what an entity living in the map shows it by.
+  pub let map_place = pure (self, i: i64) -> (f32, f32, f32) => {
+    let b = self.bodies[i]
+    let (x, y) = self.map_at(b.x, b.y)
+    (x, y, (b.angle - self.ground_turn(x)) * DEGREES_PER_RADIAN)
+  }
+
+  /// Where (`x`, `y`) of the map is in the world: bent round the ring, or the same point.
+  pub let world_at = pure (self, x: f32, y: f32) -> (f32, f32) => match self.ring {
+    Some(r) => r.world_at(x, y),
+    None => (x, y),
+  }
+
+  /// Where world point (`wx`, `wy`) is in the map: [world_at]'s way back.
+  pub let map_at = pure (self, wx: f32, wy: f32) -> (f32, f32) => match self.ring {
+    Some(r) => r.unrolled_at(wx, wy),
+    None => (wx, wy),
+  }
+
+  /// How far the ground at `x` of the map is turned, in radians clockwise: round a planet, its
+  /// angle there; on a flat map, none.
+  pub let ground_turn = pure (self, x: f32) -> f32 => match self.ring {
+    Some(r) => r.angle_at(x) / DEGREES_PER_RADIAN,
+    None => 0.0,
+  }
+
   /// An update of the bodies over a map — `std.game.collision`'s tables: `cells` `width` a
   /// row, tile `t`'s colliders `shapes[starts[t - first_tile]]` up to the next start.
   pub let step<const N: i64, const M: i64, const K: i64> = (
@@ -267,13 +356,29 @@ impl Space {
     starts: ref [M]u32,
     shapes: ref [K]Collider
   ) -> void => {
+    let none: [0]Collider = #[]
+    self.step_with(cells, width, first_tile, starts, shapes, none)
+  }
+
+  /// [step] over a map with colliders of its own too, in the map's pixels, as
+  /// `std.game.collision`'s `hits_any` takes them.
+  pub let step_with<const N: i64, const M: i64, const K: i64, const P: i64> = (
+    self: mut,
+    cells: ref [N]u32,
+    width: i64,
+    first_tile: u32,
+    starts: ref [M]u32,
+    shapes: ref [K]Collider,
+    own: ref [P]Collider
+  ) -> void => {
     let n = self.bodies.len()
     self.pull()
     let before = self.contacts
     self.contacts = []
     for i in 0..<n {
-      if !self.bodies[i].driven {
+      if !self.bodies[i].driven && self.bodies[i].alive {
         self.touch_map(i, cells, width, first_tile, starts, shapes)
+        self.touch_own(i, own)
       }
     }
     for i in 0..<n {
@@ -287,7 +392,10 @@ impl Space {
       for k in 0..<self.contacts.len() { self.settle(k) }
     }
     for i in 0..<n {
-      if !self.bodies[i].driven {
+      if !self.bodies[i].driven && self.bodies[i].alive {
+        // Held to the top speed after the pushes too: a body squeezed between a driven one and
+        // the ground is pushed out of it however hard, and would leave at any speed.
+        self.bodies[i].limit(self.tile_size * 0.5)
         self.bodies[i].x += self.bodies[i].vx
         self.bodies[i].y += self.bodies[i].vy
         self.bodies[i].angle += self.bodies[i].spin
@@ -295,6 +403,26 @@ impl Space {
     }
     for _ in 0..<3 {
       for k in 0..<self.contacts.len() { self.push_apart(k) }
+    }
+    self.measure_pressing()
+  }
+
+  /// How far each driven body is still in the rigid bodies it touched, where the step left
+  /// them: its `pressed`.
+  let measure_pressing = (self: mut) -> void => {
+    for i in 0..<self.bodies.len() {
+      if self.bodies[i].driven { self.bodies[i].pressed = 0.0 }
+    }
+    for c in self.contacts {
+      if c.a < 0 { continue }
+      let a = self.bodies[c.a]
+      let b = self.bodies[c.b]
+      if a.driven == b.driven { continue }
+      let (amx, amy) = moved_point(a, c.ax, c.ay)
+      let (bmx, bmy) = moved_point(b, c.bx, c.by)
+      let overlap = c.depth - ((bmx - amx) * c.nx + (bmy - amy) * c.ny)
+      let pusher = if a.driven { c.a } else { c.b }
+      self.bodies[pusher].pressed = self.bodies[pusher].pressed.max(overlap)
     }
   }
 
@@ -306,32 +434,39 @@ impl Space {
     self.step(none, 1, 0, starts, shapes)
   }
 
-  /// Each body remembered where it is, and pulled: towards the ring's middle, or down. None
-  /// goes faster than half a tile an update, so none passes through one or sinks far into it.
+  /// Each body remembered where it is, pulled — towards the ring's middle, or along the way
+  /// down — and slowed. None goes faster than half a tile an update, so none passes through
+  /// one or sinks far into it.
   let pull = (self: mut) -> void => {
-    let top = self.tile_size * 0.5
     for i in 0..<self.bodies.len() {
       var b = self.bodies[i]
       b.was_x = b.x
       b.was_y = b.y
       b.was_angle = b.angle
-      if !b.driven {
+      if !b.driven && b.alive {
         if let Some(r) = self.ring {
           let dx = r.x - b.x
           let dy = r.y - b.y
           let d = (dx * dx + dy * dy).sqrt()
           if d > 0.001 {
-            b.vx += self.gravity * dx / d
-            b.vy += self.gravity * dy / d
+            b.vx += b.gravity * dx / d
+            b.vy += b.gravity * dy / d
           }
         } else {
-          b.vy += self.gravity
+          b.vx += b.gravity * self.down_x
+          b.vy += b.gravity * self.down_y
         }
-        let speed = (b.vx * b.vx + b.vy * b.vy).sqrt()
-        if speed > top {
-          b.vx = b.vx * top / speed
-          b.vy = b.vy * top / speed
+        if b.slowing > 0.0 {
+          let moving = (b.vx * b.vx + b.vy * b.vy).sqrt()
+          let kept = if moving > b.slowing { (moving - b.slowing) / moving } else { 0.0 }
+          b.vx = b.vx * kept
+          b.vy = b.vy * kept
+          // Its turning slowed as its edge would be, a reach from its middle.
+          let rim = b.form.reach().max(1.0)
+          let turning = b.spin.abs() * rim
+          b.spin = if turning > b.slowing { b.spin * (turning - b.slowing) / turning } else { 0.0 }
         }
+        b.limit(self.tile_size * 0.5)
         b.spin = b.spin * 0.995
       }
       self.bodies[i] = b
@@ -483,11 +618,53 @@ impl Space {
     with_normals(p)
   }
 
-  /// Bodies `i` and `j`'s touches, unless both are driven or they are too far apart.
+  /// Body `i`'s touches with the map's own colliders near it — a wide one round a planet
+  /// bent a tile's width at a time.
+  let touch_own<const P: i64> = (self: mut, i: i64, own: ref [P]Collider) -> void => {
+    if P == 0 { return }
+    let b = self.bodies[i]
+    let ts = match self.ring { Some(r) => r.tile_size, None => self.tile_size }
+    let far = b.form.reach()
+    let (ux, uy) = self.map_at(b.x, b.y)
+    // How many of the map's pixels across a pixel of the world is where the body is.
+    let across = match self.ring {
+      Some(r) => r.surface() / (r.radius_at(uy) - far).max(ts),
+      None => 1.0,
+    }
+    let body_shape = placed(b)
+    for c in own {
+      if (b.mask & c.layers) == 0 || c.one_way { continue }
+      let s = c.shape
+      if s.width <= 0.0 || s.height <= 0.0 { continue }
+      let dy = (uy - (s.y + s.height / 2.0)).abs()
+      let middle = s.x + s.width / 2.0
+      let dx = match self.ring {
+        Some(r) => r.toward(middle, ux).abs(),
+        None => (ux - middle).abs()
+      }
+      if dy > far + s.height / 2.0 || dx > far * across + s.width / 2.0 { continue }
+      let pieces = match self.ring { Some(_) => (s.width / ts).ceil().max(1), None => 1 }
+      let piece = s.width / f32(pieces)
+      for k in 0..<pieces {
+        let x0 = s.x + f32(k) * piece
+        // The joins between its pieces are inside it.
+        let open: [4]bool = #[true, k == pieces - 1, true, k == 0]
+        let m = collide(
+          self.tile_placed(x0, s.y, x0 + piece, s.y + s.height, open),
+          body_shape
+        )
+        for p in 0..<m.count { self.contacts.push(touching(-1, i, m, p)) }
+      }
+    }
+  }
+
+  /// Bodies `i` and `j`'s touches, unless both are driven, either is out of play, neither
+  /// looks for the other or they are too far apart.
   let touch_bodies = (self: mut, i: i64, j: i64) -> void => {
     let a = self.bodies[i]
     let b = self.bodies[j]
-    if a.driven && b.driven { return }
+    if a.driven && b.driven || !a.alive || !b.alive { return }
+    if (a.mask & b.layers) == 0 && (b.mask & a.layers) == 0 { return }
     let dx = b.x - a.x
     let dy = b.y - a.y
     let apart = a.form.reach() + b.form.reach()
