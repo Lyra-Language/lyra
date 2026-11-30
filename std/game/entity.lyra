@@ -1127,6 +1127,23 @@ impl Entity {
     self.fy = self.was_y
   }
 
+  /// Carried by the rigid body its driven body stands on — what `Space.carried` answers: moved
+  /// as the point under it moved (`dx` across, `dy` down), lifted `lift` out of it, standing
+  /// there (`on_floor`, so it jumps from it) and falling no further. Nothing, not `standing`.
+  pub let carried_by = (
+    self: mut,
+    dx: f32,
+    dy: f32,
+    lift: f32,
+    standing: bool
+  ) -> void => {
+    if !standing { return }
+    self.fx += dx
+    self.fy += dy - lift
+    if self.vy > 0.0 { self.vy = 0.0 }
+    self.on_floor = true
+  }
+
   /// The box its body is made from: its first collider's shape, facing as it does, else its
   /// whole size.
   let body_shape = pure (self: ref) -> Shape => {

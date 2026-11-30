@@ -1163,7 +1163,7 @@ import std.game.planes
 import std.game.sprites
 import std.game.sprites.{ Sprite }
 import std.game.ring.{ Ring }
-import std.game.camera.{ Camera }
+import std.game.camera.{ Camera, Zone }
 import std.game.collision.{ Shape, Collider }
 import std.game.entity.{ Animation, EntityKind }
 
@@ -1234,6 +1234,16 @@ let main = () -> u8 => {
   if !near(view.x, 26.0) || !near(view.y, 12.0) || !near(view.angle, -90.0) { return 14 }
   let (sx, sy, turned) = view.shown(6.0, 0.0, 4.0, 4.0)
   if !near(sx, 2.0) || !near(sy, 2.0) || !near(turned, 90.0) { return 15 }
+  // Whatever its zone — the middle third of a wider screen — it keeps him in the middle: the
+  // screen turns about its middle, and him anywhere else would swing the planet round.
+  var wide = Camera { world_width: 32.0, world_height: 32.0, view_width: 24.0, view_height: 12.0, ring: Some(PLANET) }
+  wide.zone = Zone { left: 8.0, top: 4.0, right: 16.0, bottom: 8.0 }
+  wide.follow(6.0, 0.0, 4.0, 4.0)
+  if !near(wide.x, 18.0) || !near(wide.y, 10.0) { return 16 }
+  wide.follow(10.0, 0.0, 4.0, 4.0)
+  let (wx, wy, _) = wide.shown(10.0, 0.0, 4.0, 4.0)
+  // At a whole pixel, so within one of the middle.
+  if (wx - 10.0).abs() > 1.0 || (wy - 4.0).abs() > 1.0 { return 17 }
 
   if !screen.open("ring", 32, 32) { return 2 }
   // Tiles 1–4: blue, red, green, white.
@@ -1286,7 +1296,8 @@ let main = () -> u8 => {
 // colliders as ground, flat and bent round a planet; a body placed and read in the map; an
 // entity as a body's picture (std.game.entity's bridge); a driven turn the short way round; and a
 // driven body walked into a crate against a wall pressing into it, nothing squeezed out faster
-// than the cap, and an entity backed off.
+// than the cap, and an entity backed off; and a hero falling onto a crate standing on it, the
+// crate unmoved, and carried along when it is shoved.
 func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -1296,7 +1307,7 @@ func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
 import std.game.bodies.{ Space, Body }
 import std.game.ring.{ Ring }
 import std.game.collision.{ Shape, Collider }
-import std.game.entity.{ Animation, EntityKind }
+import std.game.entity.{ Animation, EntityKind, Entity }
 
 const SOLID: Shape = Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }
 const STARTS: [3]u32 = #[0, 0, 1]
@@ -1458,7 +1469,39 @@ let main = () -> u8 => {
   if !near(walking.x(), 50.0, 0.0) { return 56 }
   walking.held_back(2.0)
   if !near(walking.x(), 48.0, 0.0) || !near(walking.vx, 0.0, 0.0) { return 57 }
+  // A hero falling onto a crate stands on it — on its top, on the floor, falling no further —
+  // and is carried along with it when it is shoved.
+  var carrier = Space {}
+  let below = carrier.add(bodies.body(crate, 100.0, 56.0))
+  var rider = kind.spawn(92.0, 20.0)
+  let (sx, sy) = rider.body_middle()
+  let riding = carrier.add_at(rider.driven_body(), sx, sy)
+  for _ in 0..<90 { ride_update(rider, carrier, riding, cells) }
+  if !rider.on_floor || !near(rider.y(), 32.0, 0.5) || !near(rider.vy, 0.0, 0.0) { return 60 }
+  if !near(carrier.bodies[below].y, 56.0, 0.3) { return 61 }
+  let start_hero = rider.x()
+  let start_crate = carrier.bodies[below].x
+  carrier.bodies[below].vx = 2.0
+  for _ in 0..<20 { ride_update(rider, carrier, riding, cells) }
+  let crate_went = carrier.bodies[below].x - start_crate
+  if crate_went < 4.0 || !near(rider.x() - start_hero, crate_went, 1.0) || !rider.on_floor { return 62 }
   0
+}
+
+/// An update of a hero (gravity, no map) driven among the space's bodies as body riding:
+/// moved, driven, the space stepped over the cells, backed off a jam and carried.
+let ride_update = (hero: mut Entity, space: mut Space, riding: i64, cells: ref [200]u32) -> void => {
+  hero.was_x = hero.fx
+  hero.was_y = hero.fy
+  hero.vy += 0.25
+  hero.fx += hero.vx
+  hero.fy += hero.vy
+  let (x, y) = hero.body_middle()
+  space.drive_at(riding, x, y, hero.angle)
+  space.step(cells, 20, 0, STARTS, SHAPES)
+  hero.held_back(space.bodies[riding].pressed)
+  let (dx, dy, lift, standing) = space.carried(riding)
+  hero.carried_by(dx, dy, lift, standing)
 }
 `), 0o644); err != nil {
 		t.Fatal(err)

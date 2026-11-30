@@ -184,6 +184,14 @@ pub struct Body {
   /// a pile it walked into that could not give way. A game backs it off past a pixel or so
   /// (`std.game.entity`'s `held_back`).
   pressed: f32 = 0.0,
+  /// A driven body's: standing on a rigid body after the last step — touching one whose push
+  /// comes from below it, within 45 degrees of up there — how far into it it sank (`lift`),
+  /// and how far the point it stands on moved in the step, in the world (`carry_x`,
+  /// `carry_y`): what carries it ([Space.carried]).
+  standing: bool = false,
+  lift: f32 = 0.0,
+  carry_x: f32 = 0.0,
+  carry_y: f32 = 0.0,
   was_x: f32 = 0.0,
   was_y: f32 = 0.0,
   was_angle: f32 = 0.0,
@@ -273,6 +281,8 @@ pub struct Contact {
   tangent_mass: f32 = 0.0,
   target: f32 = 0.0,
   friction: f32 = 0.0,
+  /// A driven body standing on a rigid one: it pushes nothing, and is lifted and carried.
+  standing: bool = false,
 }
 
 /// The bodies and the way they are pulled: towards `ring`'s middle where there is one, else
@@ -404,14 +414,59 @@ impl Space {
     for _ in 0..<3 {
       for k in 0..<self.contacts.len() { self.push_apart(k) }
     }
-    self.measure_pressing()
+    self.measure_driven()
+  }
+
+  /// How driven body `i` is carried by what it stands on, in the map: the way the point under
+  /// it moved in the last step (across and down the map), how far to lift it out of what it
+  /// stands on, and whether it stands on anything — what `std.game.entity`'s `carried_by` takes.
+  pub let carried = pure (self, i: i64) -> (f32, f32, f32, bool) => {
+    let b = self.bodies[i]
+    if !b.standing { return (0.0, 0.0, 0.0, false) }
+    let (x0, y0) = self.map_at(b.x, b.y)
+    let (x1, y1) = self.map_at(b.x + b.carry_x, b.y + b.carry_y)
+    let across = match self.ring { Some(r) => r.toward(x0, x1), None => x1 - x0 }
+    (across, y1 - y0, b.lift, true)
+  }
+
+  /// Whether contact `c` is a driven body standing on a rigid one: the rigid one's push into it
+  /// comes from below it, within 45 degrees of up there.
+  let stood_on = pure (self, c: Contact) -> bool => {
+    if c.a < 0 { return false }
+    let a = self.bodies[c.a]
+    let b = self.bodies[c.b]
+    if a.driven == b.driven { return false }
+    let (into_x, into_y) = if a.driven { (-c.nx, -c.ny) } else { (c.nx, c.ny) }
+    let rider = if a.driven { a } else { b }
+    let (ux, uy) = self.up_at(rider.x, rider.y)
+    into_x * ux + into_y * uy >= 0.7071
+  }
+
+  /// The way up at world point (`x`, `y`): away from the ring's middle, or against the way
+  /// down.
+  let up_at = pure (self, x: f32, y: f32) -> (f32, f32) => match self.ring {
+    Some(r) => {
+      let dx = x - r.x
+      let dy = y - r.y
+      let d = (dx * dx + dy * dy).sqrt()
+      if d > 0.001 { (dx / d, dy / d) } else { (0.0, -1.0) }
+    },
+    None => (-self.down_x, -self.down_y),
   }
 
   /// How far each driven body is still in the rigid bodies it touched, where the step left
-  /// them: its `pressed`.
-  let measure_pressing = (self: mut) -> void => {
+  /// them: its `pressed`
+  /// — and whether each stands on one, how far into it, and how far the point under it moved:
+  /// its `standing`, `lift` and `carry_x`, `carry_y`. A touch it stands on is not pressing.
+  let measure_driven = (self: mut) -> void => {
     for i in 0..<self.bodies.len() {
-      if self.bodies[i].driven { self.bodies[i].pressed = 0.0 }
+      if self.bodies[i].driven {
+        self.bodies[i].pressed = 0.0
+        self.bodies[i].standing = false
+        self.bodies[i].lift = 0.0
+        self.bodies[i].carry_x = 0.0
+        self.bodies[i].carry_y = 0.0
+      }
     }
     for c in self.contacts {
       if c.a < 0 { continue }
@@ -422,6 +477,17 @@ impl Space {
       let (bmx, bmy) = moved_point(b, c.bx, c.by)
       let overlap = c.depth - ((bmx - amx) * c.nx + (bmy - amy) * c.ny)
       let pusher = if a.driven { c.a } else { c.b }
+      let driven_body = self.bodies[pusher]
+      if c.standing {
+        if !driven_body.standing || overlap > driven_body.lift {
+          let (mx, my) = if a.driven { (bmx, bmy) } else { (amx, amy) }
+          self.bodies[pusher].standing = true
+          self.bodies[pusher].lift = overlap.max(0.0)
+          self.bodies[pusher].carry_x = mx
+          self.bodies[pusher].carry_y = my
+        }
+        continue
+      }
       self.bodies[pusher].pressed = self.bodies[pusher].pressed.max(overlap)
     }
   }
@@ -694,6 +760,10 @@ impl Space {
       (a.bounce.max(b.bounce), (a.friction * b.friction).sqrt())
     }
     c.friction = grip
+    // A driven body standing on a rigid one is carried and lifted by it (`carried`) and does
+    // not push it: of endless mass, landing it squeezed the crate into the floor and out
+    // sideways, and gripping it at the speed it was carried it held that speed for good.
+    c.standing = self.stood_on(c)
     let (rvx, rvy) = relative_speed(a, b, c)
     let closing = rvx * c.nx + rvy * c.ny
     c.target = if closing < -1.0 { -bounce * closing } else { 0.0 }
@@ -705,6 +775,7 @@ impl Space {
   /// what it held.
   let warm = (self: mut, k: i64, before: []Contact) -> void => {
     var c = self.contacts[k]
+    if c.standing { return }
     for old in before {
       if old.a != c.a || old.b != c.b { continue }
       let dx = old.x - c.x
@@ -731,6 +802,7 @@ impl Space {
   /// held by friction against sliding, as far as the push lets it.
   let settle = (self: mut, k: i64) -> void => {
     var c = self.contacts[k]
+    if c.standing { return }
     let a = self.at(c.a)
     let b = self.at(c.b)
     let (rvx, rvy) = relative_speed(a, b, c)
@@ -775,6 +847,7 @@ impl Space {
   /// still overlap past a hair — so a pile rests rather than sinks.
   let push_apart = (self: mut, k: i64) -> void => {
     let c = self.contacts[k]
+    if c.standing { return }
     let a = self.at(c.a)
     let b = self.at(c.b)
     // How far the contact's two points have parted since the step found it.

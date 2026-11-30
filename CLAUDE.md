@@ -895,7 +895,9 @@ of Markdown.
   (`collision.covered`, `Entity.move_in_with` bringing `x` and `was_x` back round), and only
   drawing bends it (`Ring.world_at`/`unrolled_at`/`angle_at`/`placed`); **a camera may look at
   a planet** (`Camera.ring`): `follow` takes the unrolled map's rectangle, finds it in the world
-  unclamped and turns so its ground is below it, `shown` places and turns what is drawn there
+  unclamped, **keeps it in the view's middle whatever the zone** (the screen turns about its
+  middle, so a zone let the planet swing round a point the player was not on) and turns so its
+  ground is below it, `shown` places and turns what is drawn there
   (`std.game.art`'s entity drawing asks it), and `sees` counts the turned screen's corners
   (`TestRun_GameRingPlanesWrapRoundAPlanet`, `TestRun_GamePlanetPlaysItself`,
   `examples/game/planet.lyra`);
@@ -915,7 +917,9 @@ of Markdown.
   body (`drive`, turning the short way round) is the game's — a hero placed each update — and
   pushes the rest; **what it squeezes against the ground is pushed out however hard**, so speeds
   are capped after the solve as well as before, and its `pressed` (how far it is still in them)
-  lets a game back it off a jam (`Entity.held_back`, standing on what it came down onto)
+  lets a game back it off a jam (`Entity.held_back`); **a driven body standing on a rigid one**
+  (its push from below, within 45° of up) pushes nothing — it is lifted and carried instead
+  (`Space.carried`, `Entity.carried_by`), its touch skipped by the solver
   (`TestRun_GameBodiesFallTumbleAndRest`, `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a

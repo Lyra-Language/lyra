@@ -36,6 +36,16 @@ before and after, so the object cache still hits and the program is the same.
   30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
   nine examples (Genesis and SMS among them) byte-identical before and after.
 
+### 11/30/26 — A camera on a planet keeps what it follows in the middle
+
+The planet at 640 × 360 swung round with every step: Vega moves a zone left at the old
+screen's middle to the new screen's middle third, and `follow` on a ring honoured the zone in
+the unturned world. The screen turns about its middle, so what the camera follows has to be
+there; the old 320 × 224 scene only worked because its zone was the hero's own 16 × 16 box. On
+a ring `follow` now centres (at a whole pixel) and reads no zone. The same screen change also
+moved the planet's pile so a crate ended at the shaft's foot, the hero standing on it too tall
+for the 24-pixel cave: the cave is a tile taller.
+
 ### 11/29/26 — Rigid bodies for any 2D game, and Vega's rigid entities
 
 `std.game.bodies` made general, and the bridge Vega's generated scenes stand on.
@@ -55,6 +65,12 @@ before and after, so the object cache still hits and the program is the same.
   and `ride` shows it there turned by the body's angle from the ground.
 - **A driven turn goes the short way round**: the ground's angle jumps from 360 to 0 at a
   planet's seam, and the hero crossing it spun what he touched a whole turn.
+- **Standing on a crate is a touch apart** (`Contact.standing`): the solver skips it, and the
+  stander is lifted out and carried by how far the point under it moved (`Space.carried`).
+  Solved as any touch, the hero landing — endless mass, 2.5 px an update — squeezed the crate
+  into the floor and out sideways; and gripping it at the speed he was carried, he held it at
+  that speed against the floor's friction, 51 px in 90 updates. So a stander has no weight: a
+  seesaw would not tip.
 - **A jam fired things into the sky.** Vega's planet: the hero pushed a pile into the cave's
   shaft and walked on into it. Of endless mass, he left the solver one way out for what was
   between him and the far wall, up, at whatever speed it took: the cap was applied only before
