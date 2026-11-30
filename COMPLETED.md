@@ -9,6 +9,35 @@ Newest first.
 
 ## Dated log
 
+### 11/29/26 — Rigid bodies: things that tumble on a planet
+
+`std.game.bodies`, for Vega's round worlds: crates, balls and polygons pulled towards a
+planet's middle (or down), landing on the map and each other and turning as they go over an
+edge. `examples/game/planet.lyra` scatters them for the hero to push down the cave's shaft;
+`TestRun_GameBodiesFallTumbleAndRest`.
+
+- **Bodies live in the world, not the unrolled map.** The unrolled map is not Euclidean (a
+  column's width changes with depth), so a rigid shape turning in it would stretch. Instead
+  each tile near a body is placed where the ring draws it, a quad of its collider box's four
+  corners through `world_at`, and collided with as a static polygon. A top is a chord of its
+  arc; at radius 160 with 8-pixel tiles the arc rises 0.05 px above it.
+- **The hero is a driven body**, placed each update where the ring shows him, with the step
+  he took as his speed: of endless mass, so he pushes and is never pushed. That keeps his
+  movement the platformer's, in the unrolled map, unchanged.
+- **Joins between tiles are inside the ground.** A tile's side against a neighbour that
+  fills its cell cannot push (`Placed.open`): it is never the reference side, a circle past a
+  corner beside one takes the open side's normal, and a body's side is not a reference when
+  its push would come out of a tile through a closed side (`leaves_through`). Without these a
+  ball landing over a join was kicked sideways by the corner (it rolled off at 0.08 px an
+  update), and a box's side caught a tile's corner and rested tilted.
+- **Warm starting holds a pile.** With each step's pushes starting from zero, a box on a box
+  crept 4 px in 240 updates and slid off. Each contact now starts from the last step's push
+  at the same two bodies within a pixel, and the pile is still to the last digit by update 80.
+- **Speeds are capped at half a tile an update**: at three quarters, a ball sank 4.5 px in
+  one landing, deep enough to meet the corners beside it.
+- A ball on a planet rocks a fraction of a pixel about the middle of the tile under it: a
+  chord's middle is its lowest point under radial gravity. That is the physics, left as it is.
+
 ### 11/26/26 — A camera on a planet; Vega's round maps
 
 Step 3 of Vega's round worlds, first half: `examples/planet` as a Vega project.

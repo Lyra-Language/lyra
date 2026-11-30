@@ -1,0 +1,986 @@
+module std.game.bodies
+//! Things that fall, bounce, slide and tumble: rigid bodies — circles, boxes and regular
+//! polygons with a mass and a spin — pulled down, or towards a planet's middle
+//! (`std.game.ring`), landing on a map's tiles and on each other. A box pushed off a ledge
+//! turns as it goes over the edge; a ball rolls.
+//!
+//! ```
+//! import std.game.bodies
+//! import std.game.bodies.{ Space }
+//!
+//! var space = Space { ring: Some(PLANET) }               // pulled towards its middle
+//! let crate = space.add(bodies.body(bodies.box(16.0, 16.0), x, y))
+//! let ball = space.add(bodies.body(bodies.circle(7.0), x2, y2))
+//! let hero = space.add(bodies.driven(bodies.box(10.0, 14.0), hx, hy))
+//! // each update:
+//! space.bodies[hero].drive(hx, hy, angle)                // where the game put him
+//! space.step(MAP, COLUMNS, 0, STARTS, SHAPES)
+//! sprites.add(space.bodies[crate].shown(CRATE_PICTURE, view.x, view.y))
+//! ```
+//!
+//! **Bodies live in the world**, not the unrolled map: their place is their middle — their
+//! mass's — in world pixels, their `angle` radians clockwise, their speeds pixels and radians
+//! an update. On a planet the map's tiles are found where the ring draws them, each a
+//! four-cornered shape bent round it (a tile's top a chord of its arc), so a body lands on the
+//! ground the player sees. A flat map's top-left is the world's.
+//!
+//! **A map's tiles are solid where their colliders are** — the tables `std.game.collision`'s
+//! map functions take, each collider's box (an ellipse counted as its box) on layers the
+//! body's `mask` looks for. One-way colliders are passed through. A tile's side against a
+//! neighbour that fills its own cell is inside the ground and never pushes, so a box slides
+//! along a floor of many tiles without catching at their joins.
+//!
+//! **A driven body is moved by the game** ([driven], [Body.drive]) — a hero walking the
+//! unrolled map, placed in the world each update — and pushes the others as something of
+//! endless mass would; nothing moves it, and it meets neither the map nor other driven ones.
+//!
+//! **A step** ([Space.step]) pulls each body, finds where bodies touch the map and each other,
+//! and settles the touches by impulses — [ITERATIONS] passes, with friction and a bounce —
+//! before moving them and pushing apart what still overlaps. Its touches are left in
+//! `contacts` for the game (a sound when something lands hard: `normal_impulse`).
+
+import std.game.ring.{ Ring }
+import std.game.collision.{ Collider }
+import std.game.planes.{ TILE_MASK, FLIP_X, FLIP_Y }
+import std.game.sprites.{ Sprite }
+
+/// The most corners a polygon has.
+pub const MAX_CORNERS: i64 = 8
+
+/// Degrees in a radian: a body's `angle` for a sprite's.
+pub const DEGREES_PER_RADIAN: f32 = 57.2957795
+
+/// How many passes a step makes over its touches: more settles a pile better.
+pub const ITERATIONS: i64 = 8
+
+/// A shape about its middle: a circle of `radius`, or — `corners` above 0 — a convex polygon,
+/// its corners (`xs`, `ys`) clockwise on the screen.
+pub struct Form {
+  radius: f32,
+  corners: i64,
+  xs: [8]f32,
+  ys: [8]f32,
+}
+
+/// A circle of `radius`.
+pub let circle = pure (radius: f32) -> Form =>
+  Form { radius: radius, corners: 0, xs: #[0.0; 8], ys: #[0.0; 8] }
+
+/// A box `width` × `height`, upright.
+pub let box = pure (width: f32, height: f32) -> Form => {
+  let w = width / 2.0
+  let h = height / 2.0
+  Form {
+    radius: 0.0,
+    corners: 4,
+    xs: #[-w, w, w, -w, 0.0, 0.0, 0.0, 0.0],
+    ys: #[-h, -h, h, h, 0.0, 0.0, 0.0, 0.0],
+  }
+}
+
+/// A regular polygon of `sides` (3 to [MAX_CORNERS]), its corners `radius` from its middle,
+/// the first straight up: 3 a triangle on its base, 6 a hexagon.
+pub let regular = pure (sides: i64, radius: f32) -> Form => {
+  let n = sides.clamp(3, MAX_CORNERS)
+  var f = Form { radius: 0.0, corners: n, xs: #[0.0; 8], ys: #[0.0; 8] }
+  for k in 0..<n {
+    let a = f32(k) * TURN / f32(n)
+    f.xs[k] = radius * a.sin()
+    f.ys[k] = -radius * a.cos()
+  }
+  f
+}
+
+const TURN: f32 = 6.2831853
+
+impl Form {
+  /// How far its furthest point is from its middle.
+  pub let reach = pure (self) -> f32 => {
+    if self.corners == 0 { return self.radius }
+    var most: f32 = 0.0
+    for k in 0..<self.corners {
+      most = most.max((self.xs[k] * self.xs[k] + self.ys[k] * self.ys[k]).sqrt())
+    }
+    most
+  }
+
+  /// Its area, in square pixels.
+  pub let area = pure (self) -> f32 => {
+    if self.corners == 0 { return 3.14159265 * self.radius * self.radius }
+    var sum: f32 = 0.0
+    for k in 0..<self.corners {
+      let j = (k + 1) % self.corners
+      sum += cross(self.xs[k], self.ys[k], self.xs[j], self.ys[j]) / 2.0
+    }
+    sum
+  }
+
+  /// Its turning inertia about its middle at a density of 1: how hard it is to spin.
+  pub let inertia = pure (self) -> f32 => {
+    if self.corners == 0 { return self.area() * self.radius * self.radius / 2.0 }
+    var sum: f32 = 0.0
+    for k in 0..<self.corners {
+      let j = (k + 1) % self.corners
+      let (ax, ay, bx, by) = (self.xs[k], self.ys[k], self.xs[j], self.ys[j])
+      let part = cross(ax, ay, bx, by) / 2.0
+      sum += part / 6.0 * (ax * ax + ay * ay + ax * bx + ay * by + bx * bx + by * by)
+    }
+    sum
+  }
+
+  /// Whether (`x`, `y`), from its middle, unturned, is inside it: what its picture fills.
+  pub let contains = pure (self, x: f32, y: f32) -> bool => {
+    if self.corners == 0 { return x * x + y * y <= self.radius * self.radius }
+    for k in 0..<self.corners {
+      let j = (k + 1) % self.corners
+      let (nx, ny) = edge_normal(self.xs[k], self.ys[k], self.xs[j], self.ys[j])
+      if nx * (x - self.xs[k]) + ny * (y - self.ys[k]) > 0.0 { return false }
+    }
+    true
+  }
+}
+
+/// A rigid body: its form, its middle in the world, turned `angle` radians clockwise, and its
+/// speeds — pixels and radians an update. `bounce` is how much of a landing's speed comes back
+/// (0 to 1), `friction` how much it grips. `mask` is the map's collision layers it lands on.
+/// `driven`, the game moves it ([Body.drive]). `was_x`, `was_y` and `was_angle` are where the
+/// last step found it, for drawing between updates.
+pub struct Body {
+  form: Form,
+  x: f32,
+  y: f32,
+  angle: f32 = 0.0,
+  vx: f32 = 0.0,
+  vy: f32 = 0.0,
+  spin: f32 = 0.0,
+  inverse_mass: f32 = 0.0,
+  inverse_inertia: f32 = 0.0,
+  bounce: f32 = 0.2,
+  friction: f32 = 0.6,
+  mask: u32 = 0xFFFFFFFF,
+  driven: bool = false,
+  was_x: f32 = 0.0,
+  was_y: f32 = 0.0,
+  was_angle: f32 = 0.0,
+}
+
+/// A body of `form` with its middle at (`x`, `y`), its mass its area times `density`.
+pub let body = pure (form: Form, x: f32, y: f32, density: f32 = 0.01) -> Body => {
+  let mass = form.area() * density
+  let turning = form.inertia() * density
+  Body {
+    form: form,
+    x: x,
+    y: y,
+    inverse_mass: if mass > 0.0 { 1.0 / mass } else { 0.0 },
+    inverse_inertia: if turning > 0.0 { 1.0 / turning } else { 0.0 },
+    was_x: x,
+    was_y: y,
+  }
+}
+
+/// A body the game moves, of `form` at (`x`, `y`): it pushes the others and nothing pushes it.
+pub let driven = pure (form: Form, x: f32, y: f32) -> Body =>
+  Body { form: form, x: x, y: y, driven: true, was_x: x, was_y: y }
+
+impl Body {
+  /// A driven body put at (`x`, `y`), turned `angle` radians: its speeds the way it came, so
+  /// what it walks into is pushed along.
+  pub let drive = (self: mut, x: f32, y: f32, angle: f32) -> void => {
+    self.vx = x - self.x
+    self.vy = y - self.y
+    self.spin = angle - self.angle
+    self.x = x
+    self.y = y
+    self.angle = angle
+  }
+
+  /// Its turn in degrees clockwise, as a sprite's.
+  pub let degrees = pure (self) -> f32 => self.angle * DEGREES_PER_RADIAN
+
+  /// `picture` drawn as this body with the view's top-left at (`view_x`, `view_y`) in the
+  /// world: its middle on the body's, turned with it besides its own turn, and sliding from
+  /// where the last step found it.
+  pub let shown = pure (self, picture: Sprite, view_x: f32, view_y: f32) -> Sprite =>
+    Sprite {
+      picture |
+      x: self.x - picture.width / 2.0 - view_x,
+      y: self.y - picture.height / 2.0 - view_y,
+      angle: picture.angle + self.degrees(),
+      was_x: self.was_x - picture.width / 2.0 - view_x,
+      was_y: self.was_y - picture.height / 2.0 - view_y,
+      was_there: true,
+    }
+}
+
+/// Where two touch, and how hard a step pushed them apart: body `a` (-1 the map) and body
+/// `b`, at (`x`, `y`) in the world, `nx`, `ny` the way from `a` into `b`, `depth` how far they
+/// overlapped. `normal_impulse` is the push, `tangent_impulse` friction's.
+pub struct Contact {
+  a: i64,
+  b: i64,
+  x: f32,
+  y: f32,
+  nx: f32,
+  ny: f32,
+  depth: f32,
+  normal_impulse: f32 = 0.0,
+  tangent_impulse: f32 = 0.0,
+  ax: f32 = 0.0,
+  ay: f32 = 0.0,
+  bx: f32 = 0.0,
+  by: f32 = 0.0,
+  normal_mass: f32 = 0.0,
+  tangent_mass: f32 = 0.0,
+  target: f32 = 0.0,
+  friction: f32 = 0.0,
+}
+
+/// The bodies and what pulls them: `gravity` pixels an update each update, towards `ring`'s
+/// middle where there is one, else down. A map's tiles are `tile_size` (a ring's own on a
+/// planet). `ground_friction` and `ground_bounce` are the map's. `contacts` are the last
+/// step's touches.
+pub struct Space {
+  bodies: []Body = [],
+  gravity: f32 = 0.25,
+  ring: Maybe<Ring> = None,
+  tile_size: f32 = 8.0,
+  ground_friction: f32 = 0.8,
+  ground_bounce: f32 = 0.1,
+  contacts: []Contact = [],
+}
+
+impl Space {
+  /// `b` put in the space: its index in `bodies`.
+  pub let add = (self: mut, b: Body) -> i64 => {
+    self.bodies.push(b)
+    self.bodies.len() - 1
+  }
+
+  /// An update of the bodies over a map — `std.game.collision`'s tables: `cells` `width` a
+  /// row, tile `t`'s colliders `shapes[starts[t - first_tile]]` up to the next start.
+  pub let step<const N: i64, const M: i64, const K: i64> = (
+    self: mut,
+    cells: ref [N]u32,
+    width: i64,
+    first_tile: u32,
+    starts: ref [M]u32,
+    shapes: ref [K]Collider
+  ) -> void => {
+    let n = self.bodies.len()
+    self.pull()
+    let before = self.contacts
+    self.contacts = []
+    for i in 0..<n {
+      if !self.bodies[i].driven {
+        self.touch_map(i, cells, width, first_tile, starts, shapes)
+      }
+    }
+    for i in 0..<n {
+      for j in (i + 1)..<n { self.touch_bodies(i, j) }
+    }
+    for k in 0..<self.contacts.len() {
+      self.prepare(k)
+      self.warm(k, before)
+    }
+    for _ in 0..<ITERATIONS {
+      for k in 0..<self.contacts.len() { self.settle(k) }
+    }
+    for i in 0..<n {
+      if !self.bodies[i].driven {
+        self.bodies[i].x += self.bodies[i].vx
+        self.bodies[i].y += self.bodies[i].vy
+        self.bodies[i].angle += self.bodies[i].spin
+      }
+    }
+    for _ in 0..<3 {
+      for k in 0..<self.contacts.len() { self.push_apart(k) }
+    }
+  }
+
+  /// An update of bodies with no map: they meet only each other.
+  pub let step_alone = (self: mut) -> void => {
+    let none: [1]u32 = #[0]
+    let starts: [1]u32 = #[0]
+    let shapes: [0]Collider = #[]
+    self.step(none, 1, 0, starts, shapes)
+  }
+
+  /// Each body remembered where it is, and pulled: towards the ring's middle, or down. None
+  /// goes faster than half a tile an update, so none passes through one or sinks far into it.
+  let pull = (self: mut) -> void => {
+    let top = self.tile_size * 0.5
+    for i in 0..<self.bodies.len() {
+      var b = self.bodies[i]
+      b.was_x = b.x
+      b.was_y = b.y
+      b.was_angle = b.angle
+      if !b.driven {
+        if let Some(r) = self.ring {
+          let dx = r.x - b.x
+          let dy = r.y - b.y
+          let d = (dx * dx + dy * dy).sqrt()
+          if d > 0.001 {
+            b.vx += self.gravity * dx / d
+            b.vy += self.gravity * dy / d
+          }
+        } else {
+          b.vy += self.gravity
+        }
+        let speed = (b.vx * b.vx + b.vy * b.vy).sqrt()
+        if speed > top {
+          b.vx = b.vx * top / speed
+          b.vy = b.vy * top / speed
+        }
+        b.spin = b.spin * 0.995
+      }
+      self.bodies[i] = b
+    }
+  }
+
+  /// Body `i`'s touches with the map's tiles near it.
+  let touch_map<const N: i64, const M: i64, const K: i64> = (
+    self: mut,
+    i: i64,
+    cells: ref [N]u32,
+    width: i64,
+    first_tile: u32,
+    starts: ref [M]u32,
+    shapes: ref [K]Collider
+  ) -> void => {
+    if width <= 0 || starts[starts.len() - 1] == 0 { return }
+    let b = self.bodies[i]
+    let rows = cells.len() / width
+    let ts = match self.ring { Some(r) => r.tile_size, None => self.tile_size }
+    let far = b.form.reach() + ts
+    var first_row: i64 = 0
+    var last_row: i64 = 0
+    var first_column: i64 = 0
+    var last_column: i64 = 0
+    match self.ring {
+      Some(r) => {
+        let (ux, uy) = r.unrolled_at(b.x, b.y)
+        first_row = ((uy - far) / ts).floor()
+        last_row = ((uy + far) / ts).floor()
+        let inner = (r.radius_at(uy) - far).max(ts)
+        let column_arc = inner * TURN / f32(width)
+        let half = ((far / column_arc).ceil() + 1).min(width / 2)
+        let middle = (ux / ts).floor()
+        first_column = middle - half
+        last_column = middle + half
+      },
+      None => {
+        first_row = ((b.y - far) / ts).floor()
+        last_row = ((b.y + far) / ts).floor()
+        first_column = ((b.x - far) / ts).floor().max(0)
+        last_column = ((b.x + far) / ts).floor().min(width - 1)
+      },
+    }
+    first_row = first_row.max(0)
+    last_row = last_row.min(rows - 1)
+    let body_shape = placed(b)
+    for row in first_row..<=last_row {
+      for column in first_column..<=last_column {
+        let word = cells[row * width + column %% width]
+        let tile = i64(word & TILE_MASK) - i64(first_tile)
+        if tile < 0 || tile >= starts.len() - 1 { continue }
+        for k: u32 in starts[tile]..<starts[tile + 1] {
+          var c = shapes[k]
+          if (b.mask & c.layers) == 0 || c.one_way { continue }
+          if (word & FLIP_X) != 0 { c = c.mirrored(ts) }
+          if (word & FLIP_Y) != 0 { c = c.flipped(ts) }
+          let s = c.shape
+          // A side on the cell's edge against a full neighbour is inside the ground.
+          let open: [4]bool = #[
+            !(s.y <= 0.0 && full(
+              cells,
+              width,
+              row - 1,
+              column,
+              b.mask,
+              first_tile,
+              starts,
+              shapes,
+              ts
+            )),
+            !(s.x + s.width >= ts && full(
+              cells,
+              width,
+              row,
+              column + 1,
+              b.mask,
+              first_tile,
+              starts,
+              shapes,
+              ts
+            )),
+            !(s.y + s.height >= ts && full(
+              cells,
+              width,
+              row + 1,
+              column,
+              b.mask,
+              first_tile,
+              starts,
+              shapes,
+              ts
+            )),
+            !(s.x <= 0.0 && full(
+              cells,
+              width,
+              row,
+              column - 1,
+              b.mask,
+              first_tile,
+              starts,
+              shapes,
+              ts
+            )),
+          ]
+          if !open[0] && !open[1] && !open[2] && !open[3] { continue }
+          let x0 = f32(column) * ts + s.x
+          let y0 = f32(row) * ts + s.y
+          let ground = self.tile_placed(x0, y0, x0 + s.width, y0 + s.height, open)
+          let m = collide(ground, body_shape)
+          for p in 0..<m.count { self.contacts.push(touching(-1, i, m, p)) }
+        }
+      }
+    }
+  }
+
+  /// A tile's box from (`x0`, `y0`) to (`x1`, `y1`) of the map in the world: bent round the
+  /// ring, or where it is.
+  let tile_placed = pure (
+    self,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    open: [4]bool
+  ) -> Placed => {
+    var xs: [4]f32 = #[x0, x1, x1, x0]
+    var ys: [4]f32 = #[y0, y0, y1, y1]
+    if let Some(r) = self.ring {
+      // Never past the core.
+      let deepest = r.radius - 0.5
+      for k in 0..<4 {
+        let (wx, wy) = r.world_at(xs[k], ys[k].min(deepest))
+        xs[k] = wx
+        ys[k] = wy
+      }
+    }
+    var p = Placed {
+      radius: 0.0,
+      corners: 4,
+      x: (xs[0] + xs[2]) / 2.0,
+      y: (ys[0] + ys[2]) / 2.0,
+      xs: #[xs[0], xs[1], xs[2], xs[3], 0.0, 0.0, 0.0, 0.0],
+      ys: #[ys[0], ys[1], ys[2], ys[3], 0.0, 0.0, 0.0, 0.0],
+      nxs: #[0.0; 8],
+      nys: #[0.0; 8],
+      open: #[open[0], open[1], open[2], open[3], false, false, false, false],
+    }
+    with_normals(p)
+  }
+
+  /// Bodies `i` and `j`'s touches, unless both are driven or they are too far apart.
+  let touch_bodies = (self: mut, i: i64, j: i64) -> void => {
+    let a = self.bodies[i]
+    let b = self.bodies[j]
+    if a.driven && b.driven { return }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let apart = a.form.reach() + b.form.reach()
+    if dx * dx + dy * dy > apart * apart { return }
+    let m = collide(placed(a), placed(b))
+    for p in 0..<m.count { self.contacts.push(touching(i, j, m, p)) }
+  }
+
+  /// Body `i`, or the map's ground — still, of endless mass — for -1.
+  let at = pure (self, i: i64) -> Body => if i < 0 { GROUND } else { self.bodies[i] }
+
+  /// Contact `k` made ready: where it is from each body's middle, how hard it is to push
+  /// along its normal and across it, the speed it should part at (its bounce) and its grip.
+  let prepare = (self: mut, k: i64) -> void => {
+    var c = self.contacts[k]
+    let a = self.at(c.a)
+    let b = self.at(c.b)
+    c.ax = c.x - a.x
+    c.ay = c.y - a.y
+    c.bx = c.x - b.x
+    c.by = c.y - b.y
+    c.normal_mass = inverse_of(push_mass(a, b, c, c.nx, c.ny))
+    c.tangent_mass = inverse_of(push_mass(a, b, c, -c.ny, c.nx))
+    let (bounce, grip) = if c.a < 0 {
+      (b.bounce.max(self.ground_bounce), (b.friction * self.ground_friction).sqrt())
+    } else {
+      (a.bounce.max(b.bounce), (a.friction * b.friction).sqrt())
+    }
+    c.friction = grip
+    let (rvx, rvy) = relative_speed(a, b, c)
+    let closing = rvx * c.nx + rvy * c.ny
+    c.target = if closing < -1.0 { -bounce * closing } else { 0.0 }
+    self.contacts[k] = c
+  }
+
+  /// Contact `k` started from the pushes the last step gave the same two bodies at the same
+  /// place, given again at once: a resting pile holds from the first pass, and friction keeps
+  /// what it held.
+  let warm = (self: mut, k: i64, before: []Contact) -> void => {
+    var c = self.contacts[k]
+    for old in before {
+      if old.a != c.a || old.b != c.b { continue }
+      let dx = old.x - c.x
+      let dy = old.y - c.y
+      if dx * dx + dy * dy > 1.0 { continue }
+      c.normal_impulse = old.normal_impulse
+      c.tangent_impulse = old.tangent_impulse.clamp(
+        -c.friction * c.normal_impulse,
+        c.friction * c.normal_impulse
+      )
+      self.contacts[k] = c
+      let tx = -c.ny
+      let ty = c.nx
+      self.give(
+        c,
+        c.normal_impulse * c.nx + c.tangent_impulse * tx,
+        c.normal_impulse * c.ny + c.tangent_impulse * ty
+      )
+      return
+    }
+  }
+
+  /// A pass over contact `k`: pushed so its bodies stop closing (or part at its bounce), then
+  /// held by friction against sliding, as far as the push lets it.
+  let settle = (self: mut, k: i64) -> void => {
+    var c = self.contacts[k]
+    let a = self.at(c.a)
+    let b = self.at(c.b)
+    let (rvx, rvy) = relative_speed(a, b, c)
+    let closing = rvx * c.nx + rvy * c.ny
+    let more = c.normal_mass * (c.target - closing)
+    let total = (c.normal_impulse + more).max(0.0)
+    let push = total - c.normal_impulse
+    c.normal_impulse = total
+    self.give(c, push * c.nx, push * c.ny)
+    // Friction, from the speeds the push left.
+    let a2 = self.at(c.a)
+    let b2 = self.at(c.b)
+    let (svx, svy) = relative_speed(a2, b2, c)
+    let tx = -c.ny
+    let ty = c.nx
+    let sliding = svx * tx + svy * ty
+    let most = c.friction * c.normal_impulse
+    let held = (c.tangent_impulse - c.tangent_mass * sliding).clamp(-most, most)
+    let grip = held - c.tangent_impulse
+    c.tangent_impulse = held
+    self.give(c, grip * tx, grip * ty)
+    self.contacts[k] = c
+  }
+
+  /// Impulse (`px`, `py`) given at contact `c`: to `b`, and its opposite to `a`.
+  let give = (self: mut, c: Contact, px: f32, py: f32) -> void => {
+    if c.a >= 0 && !self.bodies[c.a].driven {
+      let a = self.bodies[c.a]
+      self.bodies[c.a].vx = a.vx - px * a.inverse_mass
+      self.bodies[c.a].vy = a.vy - py * a.inverse_mass
+      self.bodies[c.a].spin = a.spin - cross(c.ax, c.ay, px, py) * a.inverse_inertia
+    }
+    if c.b >= 0 && !self.bodies[c.b].driven {
+      let b = self.bodies[c.b]
+      self.bodies[c.b].vx = b.vx + px * b.inverse_mass
+      self.bodies[c.b].vy = b.vy + py * b.inverse_mass
+      self.bodies[c.b].spin = b.spin + cross(c.bx, c.by, px, py) * b.inverse_inertia
+    }
+  }
+
+  /// Contact `k`'s bodies, where they have moved to, pushed apart by a share of what they
+  /// still overlap past a hair — so a pile rests rather than sinks.
+  let push_apart = (self: mut, k: i64) -> void => {
+    let c = self.contacts[k]
+    let a = self.at(c.a)
+    let b = self.at(c.b)
+    // How far the contact's two points have parted since the step found it.
+    let (amx, amy) = moved_point(a, c.ax, c.ay)
+    let (bmx, bmy) = moved_point(b, c.bx, c.by)
+    let overlap = c.depth - ((bmx - amx) * c.nx + (bmy - amy) * c.ny)
+    let wrong = (0.2 * (overlap - 0.05)).clamp(0.0, 2.0)
+    if wrong <= 0.0 { return }
+    let mass = push_mass(a, b, c, c.nx, c.ny)
+    if mass <= 0.0 { return }
+    let p = wrong / mass
+    let px = p * c.nx
+    let py = p * c.ny
+    if c.a >= 0 && !a.driven {
+      self.bodies[c.a].x = a.x - px * a.inverse_mass
+      self.bodies[c.a].y = a.y - py * a.inverse_mass
+      self.bodies[c.a].angle = a.angle - cross(c.ax, c.ay, px, py) * a.inverse_inertia
+    }
+    if c.b >= 0 && !b.driven {
+      self.bodies[c.b].x = b.x + px * b.inverse_mass
+      self.bodies[c.b].y = b.y + py * b.inverse_mass
+      self.bodies[c.b].angle = b.angle + cross(c.bx, c.by, px, py) * b.inverse_inertia
+    }
+  }
+}
+
+// ── Private ────────────────────────────────────────────────────────────────────────────
+
+/// The map's ground as a body: still, of endless mass.
+const GROUND: Body = Body {
+  form: Form { radius: 0.0, corners: 0, xs: #[0.0; 8], ys: #[0.0; 8] },
+  x: 0.0,
+  y: 0.0,
+  driven: true,
+}
+
+/// A form placed in the world: a circle's middle, or a polygon's corners, each side's outward
+/// normal and whether it can push (`open`: a tile's side inside the ground cannot).
+struct Placed {
+  radius: f32,
+  corners: i64,
+  x: f32,
+  y: f32,
+  xs: [8]f32,
+  ys: [8]f32,
+  nxs: [8]f32,
+  nys: [8]f32,
+  open: [8]bool,
+}
+
+/// Where two placed forms touch: up to two points, the way from the first into the second,
+/// and how far each point overlaps.
+struct Manifold {
+  count: i64,
+  nx: f32,
+  ny: f32,
+  xs: [2]f32,
+  ys: [2]f32,
+  depths: [2]f32,
+}
+
+const NO_TOUCH: Manifold = Manifold {
+  count: 0,
+  nx: 0.0,
+  ny: 0.0,
+  xs: #[0.0, 0.0],
+  ys: #[0.0, 0.0],
+  depths: #[0.0, 0.0],
+}
+
+/// Body `b`'s form where it is, turned.
+let placed = pure (b: Body) -> Placed => {
+  let c = b.angle.cos()
+  let s = b.angle.sin()
+  var p = Placed {
+    radius: b.form.radius,
+    corners: b.form.corners,
+    x: b.x,
+    y: b.y,
+    xs: #[0.0; 8],
+    ys: #[0.0; 8],
+    nxs: #[0.0; 8],
+    nys: #[0.0; 8],
+    open: #[true; 8],
+  }
+  for k in 0..<b.form.corners {
+    p.xs[k] = b.x + c * b.form.xs[k] - s * b.form.ys[k]
+    p.ys[k] = b.y + s * b.form.xs[k] + c * b.form.ys[k]
+  }
+  with_normals(p)
+}
+
+/// `p` with each side's outward normal.
+let with_normals = pure (p: Placed) -> Placed => {
+  var out = p
+  for k in 0..<p.corners {
+    let j = (k + 1) % p.corners
+    let (nx, ny) = edge_normal(p.xs[k], p.ys[k], p.xs[j], p.ys[j])
+    out.nxs[k] = nx
+    out.nys[k] = ny
+  }
+  out
+}
+
+/// The outward normal of the side from (`ax`, `ay`) to (`bx`, `by`) of a polygon whose corners
+/// go clockwise on the screen.
+let edge_normal = pure (ax: f32, ay: f32, bx: f32, by: f32) -> (f32, f32) => {
+  let ex = bx - ax
+  let ey = by - ay
+  let length = (ex * ex + ey * ey).sqrt()
+  if length <= 0.0 { (0.0, 0.0) } else { (ey / length, -ex / length) }
+}
+
+let cross = pure (ax: f32, ay: f32, bx: f32, by: f32) -> f32 => ax * by - ay * bx
+
+let inverse_of = pure (x: f32) -> f32 => if x > 0.0 { 1.0 / x } else { 0.0 }
+
+/// Whether cell (`row`, `column`) of the map is filled by a collider on a layer `mask` looks
+/// for — the cell's whole square.
+let full<const N: i64, const M: i64, const K: i64> = pure (
+  cells: ref [N]u32,
+  width: i64,
+  row: i64,
+  column: i64,
+  mask: u32,
+  first_tile: u32,
+  starts: ref [M]u32,
+  shapes: ref [K]Collider,
+  ts: f32
+) -> bool => {
+  if row < 0 || row >= cells.len() / width { return false }
+  let word = cells[row * width + column %% width]
+  let tile = i64(word & TILE_MASK) - i64(first_tile)
+  if tile < 0 || tile >= starts.len() - 1 { return false }
+  for k: u32 in starts[tile]..<starts[tile + 1] {
+    let c = shapes[k]
+    if (mask & c.layers) == 0 || c.one_way { continue }
+    let s = c.shape
+    if s.x <= 0.0 && s.y <= 0.0 && s.x + s.width >= ts && s.y + s.height >= ts { return true }
+  }
+  false
+}
+
+/// Point `p` of manifold `m` as a contact between `a` and `b`.
+let touching = pure (a: i64, b: i64, m: Manifold, p: i64) -> Contact =>
+  Contact { a: a, b: b, x: m.xs[p], y: m.ys[p], nx: m.nx, ny: m.ny, depth: m.depths[p] }
+
+/// How fast contact `c`'s point on `b` moves against its point on `a`.
+let relative_speed = pure (a: Body, b: Body, c: Contact) -> (f32, f32) => {
+  let avx = a.vx - a.spin * c.ay
+  let avy = a.vy + a.spin * c.ax
+  let bvx = b.vx - b.spin * c.by
+  let bvy = b.vy + b.spin * c.bx
+  (bvx - avx, bvy - avy)
+}
+
+/// How much a push along (`nx`, `ny`) at contact `c` changes its bodies' speed there: the
+/// inverse of what it takes to part them.
+let push_mass = pure (a: Body, b: Body, c: Contact, nx: f32, ny: f32) -> f32 => {
+  let ra = cross(c.ax, c.ay, nx, ny)
+  let rb = cross(c.bx, c.by, nx, ny)
+  var sum: f32 = 0.0
+  if !a.driven { sum += a.inverse_mass + a.inverse_inertia * ra * ra }
+  if !b.driven { sum += b.inverse_mass + b.inverse_inertia * rb * rb }
+  sum
+}
+
+/// How far the point (`rx`, `ry`) from `b`'s middle at the step's start has moved with it.
+let moved_point = pure (b: Body, rx: f32, ry: f32) -> (f32, f32) => {
+  let turned = b.angle - b.was_angle
+  (b.x - b.was_x - turned * ry, b.y - b.was_y + turned * rx)
+}
+
+/// Where `a` and `b` touch, the normal from `a` into `b`.
+let collide = pure (a: Placed, b: Placed) -> Manifold => {
+  if a.corners == 0 && b.corners == 0 { return circles(a, b) }
+  if b.corners == 0 { return polygon_circle(a, b) }
+  if a.corners == 0 { return flipped(polygon_circle(b, a)) }
+  polygons(a, b)
+}
+
+let flipped = pure (m: Manifold) -> Manifold => Manifold { m | nx: -m.nx, ny: -m.ny }
+
+let circles = pure (a: Placed, b: Placed) -> Manifold => {
+  let dx = b.x - a.x
+  let dy = b.y - a.y
+  let d = (dx * dx + dy * dy).sqrt()
+  let apart = a.radius + b.radius
+  if d >= apart { return NO_TOUCH }
+  let (nx, ny) = if d > 0.0001 { (dx / d, dy / d) } else { (0.0, -1.0) }
+  Manifold {
+    count: 1,
+    nx: nx,
+    ny: ny,
+    xs: #[a.x + nx * a.radius, 0.0],
+    ys: #[a.y + ny * a.radius, 0.0],
+    depths: #[apart - d, 0.0],
+  }
+}
+
+/// Polygon `p` and circle `c`: its side the circle's middle is furthest out from, or the
+/// corner nearest it.
+let polygon_circle = pure (p: Placed, c: Placed) -> Manifold => {
+  var best: f32 = -1000000.0
+  var side: i64 = -1
+  for k in 0..<p.corners {
+    let s = p.nxs[k] * (c.x - p.xs[k]) + p.nys[k] * (c.y - p.ys[k])
+    if s > c.radius { return NO_TOUCH }
+    if p.open[k] && s > best {
+      best = s
+      side = k
+    }
+  }
+  if side < 0 { return NO_TOUCH }
+  let j = (side + 1) % p.corners
+  let (x1, y1, x2, y2) = (p.xs[side], p.ys[side], p.xs[j], p.ys[j])
+  var nx = p.nxs[side]
+  var ny = p.nys[side]
+  var depth = c.radius - best
+  if best > 0.0001 {
+    let u1 = (c.x - x1) * (x2 - x1) + (c.y - y1) * (y2 - y1)
+    let u2 = (c.x - x2) * (x1 - x2) + (c.y - y2) * (y1 - y2)
+    // Past a corner whose other side is inside the ground, the open side's normal holds: the
+    // corner is a join between tiles, not an edge to roll round.
+    let before = (side + p.corners - 1) % p.corners
+    let past_first = u1 <= 0.0 && p.open[before]
+    let past_second = u2 <= 0.0 && p.open[j]
+    if past_first || past_second {
+      let (vx, vy) = if past_first { (x1, y1) } else { (x2, y2) }
+      let dx = c.x - vx
+      let dy = c.y - vy
+      let d = (dx * dx + dy * dy).sqrt()
+      if d >= c.radius || d <= 0.0001 { return NO_TOUCH }
+      nx = dx / d
+      ny = dy / d
+      depth = c.radius - d
+    }
+  }
+  Manifold {
+    count: 1,
+    nx: nx,
+    ny: ny,
+    xs: #[c.x - nx * c.radius, 0.0],
+    ys: #[c.y - ny * c.radius, 0.0],
+    depths: #[depth, 0.0],
+  }
+}
+
+/// The furthest any of `b`'s corners is out from one of `a`'s sides, over every side — above
+/// 0, they are apart — and over the sides that can push, with which one.
+let separation = pure (a: Placed, b: Placed) -> (f32, f32, i64) => {
+  var all: f32 = -1000000.0
+  var best: f32 = -1000000.0
+  var side: i64 = -1
+  for k in 0..<a.corners {
+    var least: f32 = 1000000.0
+    for j in 0..<b.corners {
+      least = least.min(a.nxs[k] * (b.xs[j] - a.xs[k]) + a.nys[k] * (b.ys[j] - a.ys[k]))
+    }
+    all = all.max(least)
+    if a.open[k] && least > best {
+      best = least
+      side = k
+    }
+  }
+  (all, best, side)
+}
+
+/// Two polygons: the side of one they overlap least across (the reference), and the side of
+/// the other facing it most, clipped to the reference's ends — its corners past the reference
+/// the touching points.
+let polygons = pure (a: Placed, b: Placed) -> Manifold => {
+  let (all_a, sep_a, side_a) = separation(a, b)
+  if all_a > 0.0 { return NO_TOUCH }
+  let (all_b, sep_b, side_b) = separation(b, a)
+  if all_b > 0.0 { return NO_TOUCH }
+  if side_a < 0 && side_b < 0 { return NO_TOUCH }
+  // `b`'s side as the reference pushes along minus its normal, which must come out of `a`
+  // through a side of `a` that can push: a tile's corner at a join in the ground, met by a
+  // body's side, would push it along the ground.
+  let b_pushes = side_b >= 0 && (side_a < 0 || leaves_through(
+    a,
+    -b.nxs[side_b],
+    -b.nys[side_b]
+  ))
+  let use_b = side_a < 0 || (b_pushes && sep_b > 0.98 * sep_a + 0.001)
+  let reference = if use_b { b } else { a }
+  let incident = if use_b { a } else { b }
+  let side = if use_b { side_b } else { side_a }
+  let nx = reference.nxs[side]
+  let ny = reference.nys[side]
+  // The incident side most against the normal.
+  var facing: i64 = 0
+  var least: f32 = 1000000.0
+  for k in 0..<incident.corners {
+    let d = nx * incident.nxs[k] + ny * incident.nys[k]
+    if d < least {
+      least = d
+      facing = k
+    }
+  }
+  let next = (facing + 1) % incident.corners
+  let r1x = reference.xs[side]
+  let r1y = reference.ys[side]
+  let r2 = (side + 1) % reference.corners
+  let r2x = reference.xs[r2]
+  let r2y = reference.ys[r2]
+  let tx = -ny
+  let ty = nx
+  // Along the reference from its first corner to its second, `tx, ty` runs the other way
+  // round for a clockwise polygon: keep what lies between its ends whichever way it runs.
+  let low = (tx * r1x + ty * r1y).min(tx * r2x + ty * r2y)
+  let high = (tx * r1x + ty * r1y).max(tx * r2x + ty * r2y)
+  let (kept, qx, qy) = clip(
+    incident.xs[facing],
+    incident.ys[facing],
+    incident.xs[next],
+    incident.ys[next],
+    -tx,
+    -ty,
+    -low
+  )
+  if kept < 2 { return NO_TOUCH }
+  let (count, px, py) = clip(qx[0], qy[0], qx[1], qy[1], tx, ty, high)
+  if count < 2 { return NO_TOUCH }
+  var out = Manifold {
+    NO_TOUCH | nx: if use_b { -nx } else { nx },
+    ny: if use_b { -ny } else { ny }
+  }
+  for k in 0..<2 {
+    let s = nx * (px[k] - r1x) + ny * (py[k] - r1y)
+    if s <= 0.0 {
+      out.xs[out.count] = px[k]
+      out.ys[out.count] = py[k]
+      out.depths[out.count] = -s
+      out.count += 1
+    }
+  }
+  out
+}
+
+/// Whether a push along (`nx`, `ny`) comes out of `p` near one of its sides that can push —
+/// within 60 degrees of its normal. Always, for a polygon with no side inside the ground.
+let leaves_through = pure (p: Placed, nx: f32, ny: f32) -> bool => {
+  var closed = false
+  for k in 0..<p.corners {
+    if !p.open[k] { closed = true }
+    if p.open[k] && nx * p.nxs[k] + ny * p.nys[k] >= 0.5 { return true }
+  }
+  !closed
+}
+
+/// The segment from (`x1`, `y1`) to (`x2`, `y2`) kept where `dx * x + dy * y <= offset`: how
+/// many ends are left (2, or fewer when it lies wholly past) and them.
+let clip = pure (
+  x1: f32,
+  y1: f32,
+  x2: f32,
+  y2: f32,
+  dx: f32,
+  dy: f32,
+  offset: f32
+) -> (i64, [2]f32, [2]f32) => {
+  var xs: [2]f32 = #[0.0, 0.0]
+  var ys: [2]f32 = #[0.0, 0.0]
+  var count: i64 = 0
+  let d1 = dx * x1 + dy * y1 - offset
+  let d2 = dx * x2 + dy * y2 - offset
+  if d1 <= 0.0 {
+    xs[count] = x1
+    ys[count] = y1
+    count += 1
+  }
+  if d2 <= 0.0 {
+    xs[count] = x2
+    ys[count] = y2
+    count += 1
+  }
+  if d1 * d2 < 0.0 && count < 2 {
+    let t = d1 / (d1 - d2)
+    xs[count] = x1 + t * (x2 - x1)
+    ys[count] = y1 + t * (y2 - y1)
+    count += 1
+  }
+  (count, xs, ys)
+}

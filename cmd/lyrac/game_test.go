@@ -1276,6 +1276,106 @@ let main = () -> u8 => {
 	}
 }
 
+// std.game.bodies, run on the host: shapes' areas and turning inertia; on a flat map, a box
+// landing upright, one over a ledge's edge tipping off it onto a side, a ball over a join
+// between tiles staying where it landed, a box resting on a box, and a box shoved along the
+// floor sliding over the joins without catching and stopping; a driven body pushing a box
+// along; and on a planet, things falling from above, its side and beneath towards its middle
+// and resting on its ground.
+func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	src := filepath.Join(t.TempDir(), "main.lyra")
+	if err := os.WriteFile(src, []byte(`import std.game.bodies
+import std.game.bodies.{ Space }
+import std.game.ring.{ Ring }
+import std.game.collision.{ Shape, Collider }
+
+const SOLID: Shape = Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }
+const STARTS: [3]u32 = #[0, 0, 1]
+const SHAPES: [1]Collider = #[Collider { shape: SOLID, layers: 1, mask: 0 }]
+
+let near = pure (x: f32, want: f32, within: f32) -> bool => (x - want).abs() <= within
+
+let main = () -> u8 => {
+  // Shapes: a box's area and inertia, a circle's, a triangle's corners.
+  let crate = bodies.box(16.0, 16.0)
+  if !near(crate.area(), 256.0, 0.01) { return 1 }
+  if !near(crate.inertia(), 256.0 * 512.0 / 12.0, 1.0) { return 2 }
+  if !near(bodies.circle(2.0).area(), 12.566, 0.01) { return 3 }
+  let triangle = bodies.regular(3, 8.0)
+  if !triangle.contains(0.0, 0.0) || triangle.contains(0.0, -8.5) || triangle.contains(0.0, 4.5) { return 4 }
+  if !near(triangle.reach(), 8.0, 0.001) { return 5 }
+
+  // A 20 × 10 map of 8-pixel tiles: a floor at row 8 (its top y 64), a ledge on row 4 over
+  // columns 0–5 (its edge x 48).
+  var cells: [200]u32 = #[0; 200]
+  for c in 0..<20 { cells[8 * 20 + c] = 1 }
+  for c in 0..<6 { cells[4 * 20 + c] = 1 }
+  var space = Space {}
+  let resting = space.add(bodies.body(crate, 120.0, 40.0))
+  let tipping = space.add(bodies.body(crate, 52.0, 20.0))
+  let ball = space.add(bodies.body(bodies.circle(6.0), 140.0, 10.0))
+  let lower = space.add(bodies.body(crate, 90.0, 40.0))
+  let upper = space.add(bodies.body(crate, 90.0, 20.0))
+  for _ in 0..<240 { space.step(cells, 20, 0, STARTS, SHAPES) }
+  // It lands on the floor, upright, a hair into it.
+  let r = space.bodies[resting]
+  if !near(r.y, 56.0, 0.2) || !near(r.x, 120.0, 0.5) || !near(r.angle, 0.0, 0.01) { return 10 }
+  // Over the ledge's edge, it tips off, turning, and lands on a side below.
+  let t = space.bodies[tipping]
+  if !near(t.y, 56.0, 0.3) || t.x < 50.0 || t.angle.abs() < 1.0 { return 11 }
+  let quarter = t.angle / 1.5707963
+  if !near(quarter, f32(quarter.round()), 0.03) { return 12 }
+  // A ball over a join between two tiles lands and stays: the join pushes it nowhere.
+  let b = space.bodies[ball]
+  if !near(b.x, 140.0, 0.05) || !near(b.y, 58.0, 0.2) { return 13 }
+  // A box on a box rests on it.
+  if !near(space.bodies[lower].y, 56.0, 0.3) || !near(space.bodies[upper].y, 40.0, 0.5) { return 14 }
+  if !near(space.bodies[upper].x, 90.0, 1.0) || !near(space.bodies[upper].angle, 0.0, 0.02) { return 15 }
+  // Shoved along the floor, a box slides across the joins without catching on one, and stops.
+  space.bodies[resting].vx = 3.0
+  for _ in 0..<120 { space.step(cells, 20, 0, STARTS, SHAPES) }
+  let slid = space.bodies[resting]
+  if slid.x < 125.0 || !near(slid.vx, 0.0, 0.01) || !near(slid.angle, 0.0, 0.02) { return 16 }
+
+  // A driven body walked into a box pushes it along, and is not pushed back.
+  var shove = Space {}
+  let crate2 = shove.add(bodies.body(crate, 100.0, 56.0))
+  let walker = shove.add(bodies.driven(bodies.box(10.0, 14.0), 70.0, 57.0))
+  for k in 0..<60 {
+    shove.bodies[walker].drive(70.0 + f32(k), 57.0, 0.0)
+    shove.step(cells, 20, 0, STARTS, SHAPES)
+  }
+  if shove.bodies[walker].x < 129.0 { return 20 }
+  if shove.bodies[crate2].x < 137.0 || !near(shove.bodies[crate2].y, 56.0, 0.3) { return 21 }
+
+  // A planet: its ground from row 8 of a map 224 pixels from its middle, so 160. A box falls
+  // onto it from above, a triangle from its right side and a ball from beneath — each pulled
+  // towards the middle and resting on the ground there, the triangle on a side.
+  var map: [3528]u32 = #[0; 3528]
+  for row in 8..<28 { for c in 0..<126 { map[row * 126 + c] = 1 } }
+  var world = Space { ring: Some(Ring { x: 400.0, y: 400.0, radius: 224.0, columns: 126 }) }
+  let top = world.add(bodies.body(bodies.box(12.0, 12.0), 400.0, 170.0))
+  let side = world.add(bodies.body(triangle, 620.0, 400.0))
+  let under = world.add(bodies.body(bodies.circle(5.0), 400.0, 640.0))
+  for _ in 0..<300 { world.step(map, 126, 0, STARTS, SHAPES) }
+  let from_middle = pure (x: f32, y: f32) -> f32 => ((x - 400.0) * (x - 400.0) + (y - 400.0) * (y - 400.0)).sqrt()
+  if !near(from_middle(world.bodies[top].x, world.bodies[top].y), 166.0, 0.3) { return 30 }
+  if !near(from_middle(world.bodies[side].x, world.bodies[side].y), 164.0, 0.3) { return 31 }
+  if !near(from_middle(world.bodies[under].x, world.bodies[under].y), 165.0, 0.3) { return 32 }
+  if world.bodies[under].y < 400.0 || world.bodies[side].x < 400.0 { return 33 }
+  0
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := captureRun(t, "run", src); code != 0 {
+		t.Errorf("case %d failed; stderr: %s", code, stderr)
+	}
+}
+
 // examples/game/wisps.lyra played headless, 150 frames holding right and down: it runs and
 // shows its screen — the night's dark field, and the wisp gone right and down, its light the
 // brightest thing about it.

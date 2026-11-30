@@ -1,6 +1,8 @@
 // A hero who walks all the way round a small planet (`std.game.ring`): its map an ordinary
 // one, bent round the planet as it is drawn, and the camera turned so the ground is always
-// below him. A cave runs under the surface, and ledges float above it.
+// below him. A cave runs under the surface, and ledges float above it. Crates, balls,
+// triangles and hexagons lie about: he pushes them, and they fall towards the planet's middle,
+// tumbling off the ledges and down the cave's shafts (`std.game.bodies`).
 //
 //   lyrac run planet.lyra             # left and right walk, Z or up jumps
 //   lyrac run planet.lyra -- --frames 240 --hold right --ppm planet.ppm   # plays itself
@@ -8,7 +10,10 @@
 // He moves, lands and is stopped in the unrolled map, as on a flat level — the map wraps, so
 // walking off its right edge is walking on round the planet. Only drawing bends it: the map
 // in plane A round the planet, his sprite placed and turned on it (`Ring.placed`), and the
-// camera turned by the planet's angle under him (`Camera.angle`).
+// camera turned by the planet's angle under him (`Camera.angle`). The things lying about live in
+// the world, not the map: each update he is put among them where the ring shows him, a driven
+// body that pushes them, and they fall, land and roll on the map's tiles where the ring bends
+// them.
 
 import std.game.screen
 import std.game.pad
@@ -16,9 +21,12 @@ import std.game.planes
 import std.game.sprites
 import std.game.sprites.{ Sprite }
 import std.game.camera.{ Camera }
+import std.game.ring
 import std.game.ring.{ Ring }
 import std.game.collision.{ Shape, Collider }
 import std.game.entity.{ Animation, EntityKind }
+import std.game.bodies
+import std.game.bodies.{ Space, Form }
 
 /// The screen.
 const WIDTH: i64 = 320
@@ -84,11 +92,16 @@ const LEDGE: u32 = 4
 /// The stars' tile, in the sky behind.
 const STAR: u32 = 5
 
+/// The things lying about, each a 16 × 16 picture after the hero's two frames in the sprite
+/// art: a crate, a ball, a triangle and a hexagon.
+const THINGS: i64 = 4
+const SHEET_WIDTH: i64 = 32 + 16 * THINGS
+
 let main = () -> u8 => {
   if !screen.open("Planet", WIDTH, HEIGHT) { return 1 }
   screen.set_backdrop(8, 8, 24)
   screen.load_tiles(6, tile_art())
-  screen.load_sprites(32, hero_art())
+  screen.load_sprites(SHEET_WIDTH, sprite_art())
   let map = planet_map()
   planes.write_plane(planes.PLANE_A, map, COLUMNS)
   planes.set_ring(planes.PLANE_A, PLANET)
@@ -103,6 +116,34 @@ let main = () -> u8 => {
   view.zone = view.centred_zone(HERO_SIZE, HERO_SIZE)
   // Standing on the grass at the top of the planet.
   var hero = HERO.spawn(4.0, f32(SURFACE * 8) - HERO_SIZE)
+  // The things, pulled towards the planet's middle, and the hero among them.
+  var space = Space { ring: Some(PLANET) }
+  let pusher = space.add(bodies.driven(
+    bodies.box(BODY.shape.width, BODY.shape.height),
+    0.0,
+    0.0
+  ))
+  let placed_things: [8](i64, f32, f32) = #[
+    // (thing, along the map, rows above the ground)
+    (0, 60.0, 0.0),
+    (1, 100.0, 0.0),
+    (2, 140.0, 0.0),
+    (3, 176.0, 0.0),
+    (0, 210.0, 3.0), // on the first ledge, at its edge
+    (1, 290.0, 0.0),
+    (0, 300.0, 2.0), // on a crate's height above the ground: it drops
+    (2, 486.0, 3.0), // on the second ledge
+  ]
+  var kinds: []i64 = []
+  for (kind, along, rows) in placed_things {
+    let form = thing_form(kind)
+    let half = form.reach()
+    let (wx, wy) = PLANET.world_at(along, f32(SURFACE * 8) - rows * 8.0 - half)
+    var b = bodies.body(form, wx, wy)
+    b.angle = PLANET.angle_at(along) / ring.TURN_DEGREES * ring.TURN_RADIANS
+    space.add(b)
+    kinds.push(kind)
+  }
   var step = 0
   var walked = 0
   var before: u16 = 0
@@ -137,8 +178,33 @@ let main = () -> u8 => {
       view.follow(wx - HERO_SIZE / 2.0, wy - HERO_SIZE / 2.0, HERO_SIZE, HERO_SIZE)
       view.angle = -PLANET.angle_at(middle)
       view.turn_screen()
+      // He is among the things where the ring shows his body, upright on the ground.
+      let (bx, by) = PLANET.world_at(
+        hero.x() + BODY.shape.x + BODY.shape.width / 2.0,
+        hero.y() + BODY.shape.y + BODY.shape.height / 2.0
+      )
+      space.bodies[pusher].drive(
+        bx,
+        by,
+        PLANET.angle_at(middle) / ring.TURN_DEGREES * ring.TURN_RADIANS
+      )
+      space.step(map, COLUMNS, 0, STARTS, SHAPES)
     }
     sprites.clear()
+    for k in 0..<kinds.len() {
+      sprites.add(space.bodies[k + 1].shown(
+        Sprite {
+          x: 0.0,
+          y: 0.0,
+          width: 16.0,
+          height: 16.0,
+          sheet_x: f32(32 + 16 * kinds[k]),
+          sheet_y: 0.0
+        },
+        view.x,
+        view.y
+      ))
+    }
     sprites.add(PLANET.placed(
       Sprite {
         x: hero.x(),
@@ -221,21 +287,54 @@ let tile_art = pure () -> [384]u32 => {
   art
 }
 
-/// The hero's two frames, 16×16 each: a red body with a white eye, his feet apart in the
-/// second. Transparent around him.
-let hero_art = pure () -> [512]u32 => {
-  var art: [512]u32 = #[0; 512]
+/// Each thing's shape, about its picture's middle: what it lands and tumbles as.
+let thing_form = pure (kind: i64) -> Form => match kind {
+  0 => bodies.box(14.0, 14.0),
+  1 => bodies.circle(7.0),
+  2 => bodies.regular(3, 8.0),
+  _ => bodies.regular(6, 7.5),
+}
+
+/// The sprite art, 16 pixels tall: the hero's two frames, 16×16 each — a red body with a white
+/// eye, his feet apart in the second, transparent around him — then each thing's picture,
+/// filled where its shape is ([Form.contains]) with a darker edge and a mark that shows it
+/// turn.
+let sprite_art = pure () -> [1536]u32 => {
+  var art: [1536]u32 = #[0; 1536]
   for frame in 0..<2 {
     for row in 2..<14 {
-      for column in 3..<13 { art[row * 32 + frame * 16 + column] = RED }
+      for column in 3..<13 { art[row * SHEET_WIDTH + frame * 16 + column] = RED }
     }
     for row in 4..<7 {
-      for column in 8..<11 { art[row * 32 + frame * 16 + column] = WHITE }
+      for column in 8..<11 { art[row * SHEET_WIDTH + frame * 16 + column] = WHITE }
     }
     let spread = frame * 2
     for row in 14..<16 {
-      art[row * 32 + frame * 16 + 4 - spread] = RED
-      art[row * 32 + frame * 16 + 11 + spread] = RED
+      art[row * SHEET_WIDTH + frame * 16 + 4 - spread] = RED
+      art[row * SHEET_WIDTH + frame * 16 + 11 + spread] = RED
+    }
+  }
+  let fills: [4]u32 = #[CRATE, BALL, YELLOW, PURPLE]
+  let edges: [4]u32 = #[CRATE_DARK, BALL_DARK, YELLOW_DARK, PURPLE_DARK]
+  for kind in 0..<THINGS {
+    let form = thing_form(kind)
+    for row in 0..<16 {
+      for column in 0..<16 {
+        let x = f32(column) + 0.5 - 8.0
+        let y = f32(row) + 0.5 - 8.0
+        if !form.contains(x, y) { continue }
+        // A pixel whose neighbours a pixel out are not all inside is its edge.
+        let edge = !form.contains(
+          x - 1.0,
+          y
+        ) || !form.contains(
+          x + 1.0,
+          y
+        ) || !form.contains(x, y - 1.0) || !form.contains(x, y + 1.0)
+        // The mark: a stripe from the middle to the top.
+        let mark = x > -1.5 && x < 1.5 && y < 0.0
+        art[row * SHEET_WIDTH + 32 + kind * 16 + column] = if edge { edges[kind] } else if mark { WHITE } else { fills[kind] }
+      }
     }
   }
   art
@@ -249,3 +348,11 @@ const GREY: u32 = 0xFF8C8C94
 const GREY_DARK: u32 = 0xFF5C5C64
 const RED: u32 = 0xFFE03020
 const WHITE: u32 = 0xFFFFFFFF
+const CRATE: u32 = 0xFFC08040
+const CRATE_DARK: u32 = 0xFF7A4A20
+const BALL: u32 = 0xFF3070E0
+const BALL_DARK: u32 = 0xFF1A3C8A
+const YELLOW: u32 = 0xFFF0C830
+const YELLOW_DARK: u32 = 0xFF9A7A10
+const PURPLE: u32 = 0xFFA050D0
+const PURPLE_DARK: u32 = 0xFF5A2A80

@@ -893,6 +893,16 @@ of Markdown.
   (`std.game.art`'s entity drawing asks it), and `sees` counts the turned screen's corners
   (`TestRun_GameRingPlanesWrapRoundAPlanet`, `TestRun_GamePlanetPlaysItself`,
   `examples/game/planet.lyra`);
+  **rigid bodies** (`std.game.bodies`): circles, boxes and regular polygons with mass and
+  spin in a `Space`, pulled down or towards a `Ring`'s middle, colliding with each other and
+  with a map's tiles (`std.game.collision`'s tables, each collider's box; one-way ones passed
+  through) — **in the world, not the unrolled map**: each tile near a body placed where the
+  ring draws it. Solved by sequential impulses with friction and a bounce, **warm-started**
+  from the last step's contacts (without it a pile creeps), then pushed apart past a slop. **A
+  tile's side against a full neighbour never pushes** (`Placed.open`, `leaves_through`): a
+  join between tiles otherwise kicks what rests across it. A **driven** body (`drive`) is the
+  game's — a hero placed each update — and pushes the rest (`TestRun_GameBodiesFallTumbleAndRest`,
+  `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a
   pause while the app is away, and `--ppm` sampling the game's own pixels back out of the
