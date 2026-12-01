@@ -281,3 +281,110 @@ let pairs = pure (ps: []CoordinatePair) -> string =>
 		}
 	}
 }
+
+// std.svg draws a document into pixels. The first document is one rect, filled and stroked,
+// placed so that every pixel is wholly inside a shape or wholly outside it — so its image is
+// known exactly, with no reference renderer and no tolerance. The stroke is centred on the
+// rect's edge: a width of 2 on x=2..8 covers 1..3 and 7..9 on each axis, over the fill.
+//
+// `.` is transparent, `#` opaque black, `G` opaque green (#008000); any other pixel prints
+// as `?` and is listed after the grid. The image is written beside the test as a PNG, named
+// in a failure, to look at.
+func TestRun_SvgRendersAFilledAndStrokedRect(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	dir := t.TempDir()
+
+	doc := filepath.Join(dir, "rect.svg")
+	if err := os.WriteFile(doc, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <rect x="2" y="2" width="6" height="6" fill="green" stroke="black" stroke-width="2"/>
+</svg>
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(dir, "rect.png")
+	want := []string{
+		"..........",
+		".########.",
+		".########.",
+		".##GGGG##.",
+		".##GGGG##.",
+		".##GGGG##.",
+		".##GGGG##.",
+		".########.",
+		".########.",
+		"..........",
+	}
+
+	src := filepath.Join(dir, "main.lyra")
+	if err := os.WriteFile(src, []byte(`import std.io.{ read_file, write_bytes }
+import std.png.{ write_png }
+import std.svg.{ render_svg, Canvas }
+
+let main = () -> void => {
+  let Some(source) = read_file("`+doc+`") else {
+    println("error: the document could not be read")
+    return
+  }
+  match render_svg(source) {
+    Err(why) => println("error: ${why}"),
+    Ok(canvas) => {
+      show(canvas)
+      if let Ok(bytes) = write_png(canvas.width, canvas.height, canvas.rgba) {
+        let _ = write_bytes("`+image+`", bytes)
+      }
+    },
+  }
+}
+
+/// The canvas a row a line, then each pixel the grid could not name.
+let show = (canvas: Canvas) -> void => {
+  println("${canvas.width}x${canvas.height}")
+  var odd: []string = []
+  for y in 0..<canvas.height {
+    var row = ""
+    for x in 0..<canvas.width {
+      let i = (y * canvas.width + x) * 4
+      let (r, g, b, a) = (canvas.rgba[i], canvas.rgba[i + 1], canvas.rgba[i + 2], canvas.rgba[i + 3])
+      let c = if a == 0 {
+        "."
+      } else if r == 0 && g == 0 && b == 0 && a == 255 {
+        "#"
+      } else if r == 0 && g == 128 && b == 0 && a == 255 {
+        "G"
+      } else {
+        odd.push("(${x}, ${y}) is ${r} ${g} ${b} ${a}")
+        "?"
+      }
+      row = row ++ c
+    }
+    println(row)
+  }
+  for o in odd { println(o) }
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := captureRun(t, "run", src)
+	if code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", code, stderr)
+	}
+	got := strings.Split(strings.TrimSpace(stdout), "\n")
+	want = append([]string{"10x10"}, want...)
+	for i := 0; i < len(want) || i < len(got); i++ {
+		var g, w string
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			t.Errorf("line %d:\n got  %q\n want %q", i+1, g, w)
+		}
+	}
+	if t.Failed() {
+		t.Logf("the image drawn: %s", image)
+	}
+}
