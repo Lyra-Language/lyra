@@ -18,6 +18,8 @@ module std.game.ring
 //! **A point of the unrolled map** — `x` along, `y` down from the map's top — is on the circle
 //! of radius `radius - y` about the planet's middle, at `x`'s share of the way round
 //! ([world_at], [angle_at]); [unrolled_at] is the way back, for what flies in from space.
+//! **Above the map is sky**: `y` below 0 is further out, and a wrapping map's `move_in` lets
+//! an entity rise there.
 //! **Every column is the same angle**, so a tile is its size at the radius where the map's
 //! width round makes a circle ([surface]), wider above it and narrower below — the core's
 //! tiles pinched. A map whose width round is `2π × radius` over its tile size is its own size

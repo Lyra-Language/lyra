@@ -82,6 +82,27 @@ before and after, so the object cache still hits and the program is the same.
   30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
   nine examples (Genesis and SMS among them) byte-identical before and after.
 
+### 12/02/26 — A planet's map is open above
+
+`Entity.move_in_with` kept an entity inside every map's top edge, a planet's too, so ledges
+near the top of Vega's planet map could not be reached: the hero's head met the edge and his
+feet stopped 16 px short. A wrapping map — only a planet's — now has no top edge, as above it
+is sky, which the ring already answered (`unrolled_at`'s `y` below 0; `collision.covered`
+finding no rows there). The bottom still stops, and a map that does not wrap keeps both.
+
+### 12/01/26 — Fuel, and depots to fill it
+
+`Engine.burn` and `Craft.fuel`: each update of thrust spends the engine's burn of a full tank,
+and an empty one thrusts nothing — the craft coasts and falls as if the button were let go, so
+running dry in a lander's game is a crash and on the ground a rocket stuck where it stands.
+`Craft.burns` is the one test, which the game asks too for its flame and its rumble, so neither
+shows on an empty tank. Filling is the game's (`refuel`): Vega's planet fills standing by a depot
+entity on the same planet, measured along the ground the shorter way round (`Ring.toward`). The
+gauge over the world needed Vega's generated `draw_<sprite>` to take `fixed`, or it turned with
+the planet — and draws its cells before its frame, the earlier sprite being the one in front.
+Aboard, a radar shows each planet where it lies, turned by the camera's own angle (a world
+offset turned by `angle` as the screen is), so up on the radar is up on the screen.
+
 ### 12/01/26 — A lander's rule: too hard, and it blows up
 
 `Engine.crashes`: a touch too fast or tilted wrecks the craft (`crashed`, still where it struck)

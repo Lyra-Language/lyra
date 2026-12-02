@@ -29,6 +29,11 @@ module std.game.flight
 //! `safe_tilt` from the ground, it lands; else it bounces off, `bumped` for the update — or,
 //! the engine's `crashes` set (a lander's rule), it is wrecked there, `crashed`, still until the
 //! game puts it back. [Craft.safe_on] says beforehand which a touch would be.
+//!
+//! **Fuel** is the engine's to spend: with a `burn`, each update thrust takes that much of the
+//! craft's `fuel` (a tank's share, 1 full), and an empty tank thrusts nothing — the craft falls
+//! as if the button were let go. [Craft.burns] says whether it is burning this update (a flame,
+//! a sound); [Craft.refuel] fills it, as a depot does.
 
 import std.game.ring.{ Ring, up_angle_at, TURN_DEGREES, TURN_RADIANS }
 import std.game.collision.{ Collider, Shape }
@@ -50,6 +55,8 @@ pub struct Engine {
   /// than bouncing it off.
   crashes: bool = false,
   lift_off: f32 = 1.0,
+  /// How much of a full tank (1) each update of thrust takes; 0, an engine that never runs dry.
+  burn: f32 = 0.0,
 }
 
 /// A craft: its middle in the world (`x`, `y`), its box `width` × `height` about it, its speed,
@@ -76,6 +83,8 @@ pub struct Craft {
   mask: u32 = 0xFFFFFFFF,
   was_x: f32 = 0.0,
   was_y: f32 = 0.0,
+  /// What is left in its tank: 1 full, 0 empty — spent by its engine's `burn`.
+  fuel: f32 = 1.0,
 }
 
 /// Which of `planets` is nearest world point (`x`, `y`) — by its top edge: the one whose pull a
@@ -113,7 +122,8 @@ impl Craft {
 
   /// An update: standing, it stays where it stands — or, `thrusting`, leaves the ground along
   /// its nose; flying, it turns by `turning` (-1 left to 1 right) times the engine's turn, is
-  /// pulled by the nearest of `planets`, pushed along its nose while `thrusting`, and moves.
+  /// pulled by the nearest of `planets`, pushed along its nose while `thrusting` (and fuelled),
+  /// and moves.
   /// Then [touch] each planet it may land on.
   pub let update<const P: i64> = (
     self: mut,
@@ -126,8 +136,11 @@ impl Craft {
     self.was_y = self.y
     self.bumped = false
     if self.crashed { return }
+    // Thrust only while there is fuel to burn, each update spending its share.
+    let burning = self.burns(thrusting, engine)
+    if burning && engine.burn > 0.0 { self.fuel = (self.fuel - engine.burn).max(0.0) }
     if self.landed >= 0 && self.landed < P {
-      if !thrusting {
+      if !burning {
         self.stand(planets[self.landed])
         return
       }
@@ -150,7 +163,7 @@ impl Craft {
         self.vy += pull * dy / d
       }
     }
-    if thrusting {
+    if burning {
       let (nx, ny) = nose(self.angle)
       self.vx += nx * engine.thrust
       self.vy += ny * engine.thrust
@@ -217,6 +230,16 @@ impl Craft {
     }
     self.bumped = true
     true
+  }
+
+  /// Whether `thrusting` burns the engine this update: not wrecked, and fuel left where it
+  /// burns any.
+  pub let burns = pure (self, thrusting: bool, engine: Engine) -> bool =>
+    thrusting && !self.crashed && (engine.burn <= 0.0 || self.fuel > 0.0)
+
+  /// Its tank filled by `amount` (of a full tank's 1), never past full.
+  pub let refuel = (self: mut, amount: f32) -> void => {
+    self.fuel = (self.fuel + amount).min(1.0)
   }
 
   /// Whether touching planet `ring` now would land it — slow enough towards and across the

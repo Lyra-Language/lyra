@@ -892,7 +892,8 @@ of Markdown.
   columns round it clockwise from the top, its rows down to the core, every column the same
   angle; drawn as two textured triangles a tile (`draw_ring`), culled by row and by cell; a
   game moves, lands and collides in **the unrolled map**, the map functions' trailing `wraps`
-  (`collision.covered`, `Entity.move_in_with` bringing `x` and `was_x` back round), and only
+  (`collision.covered`, `Entity.move_in_with` bringing `x` and `was_x` back round, and leaving
+  the top edge open — above it is sky a jump rises into), and only
   drawing bends it (`Ring.world_at`/`unrolled_at`/`angle_at`/`placed`); **a camera may look at
   a planet** (`Camera.ring`): `follow` takes the unrolled map's rectangle, finds it in the world
   unclamped, **keeps it in the view's middle whatever the zone** (the screen turns about its
@@ -934,7 +935,9 @@ of Markdown.
   the world pulled by the nearest planet only, thrust and turned, landing on a planet it touches
   gently and upright (`touch`, the game's map test) and standing in its unrolled map — or, the
   engine's `crashes` set (a lunar lander's rule), wrecked there, `crashed`, still until
-  `land_at` puts it back; `safe_on` says beforehand which a touch would be — and the way
+  `land_at` puts it back; `safe_on` says beforehand which a touch would be; with the engine's
+  `burn`, thrust spends the craft's `fuel` and an empty tank thrusts nothing (`burns`,
+  `refuel`) — and the way
   up there (`up_angle`, `ring.up_angle_at`) a camera keeps — `Camera.follow_in_world`,
   `ease_angle`, `ease_zoom` — the same up on the ground and in the sky, so taking off and
   landing turn nothing (`TestRun_GameCraftsFlyBetweenPlanets`). **`--script UPDATE:BUTTONS;…`**

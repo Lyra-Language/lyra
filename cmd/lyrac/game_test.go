@@ -1152,7 +1152,8 @@ let main = () -> u8 => {
 }
 
 // A planet (std.game.ring): the unrolled map's points round it and back, an entity walking
-// off a wrapping map's right edge coming in at its left — and stopped by a wall there — a
+// off a wrapping map's right edge coming in at its left — and stopped by a wall there — or
+// rising above its top edge into the sky, a
 // camera on the planet following and turning, and a ring plane drawn as four wedges, a colour
 // each, round an empty core.
 func TestRun_GameRingPlanesWrapRoundAPlanet(t *testing.T) {
@@ -1226,6 +1227,16 @@ let main = () -> u8 => {
     e.move_in(OPEN, 4, 0, STARTS, SOLID)
   }
   if !near(e.x(), 28.0) { return 13 }
+  // Wrapping, it has no top edge: it rises above the map, into the planet's sky.
+  var up = BOX.spawn(4.0, 2.0)
+  up.push(0.0, -1.0)
+  for _ in 0..<2 { up.move_in(OPEN, 4, 0, STARTS, SOLID, true, 8.0, true) }
+  if up.y() >= -1.0 { return 18 }
+  // Not wrapping, the top edge stops it.
+  var capped = BOX.spawn(4.0, 2.0)
+  capped.push(0.0, -1.0)
+  for _ in 0..<2 { capped.move_in(OPEN, 4, 0, STARTS, SOLID) }
+  if !near(capped.y(), 0.0) { return 19 }
   // A camera on the planet follows him where he is in the world — not kept inside it — turned
   // so his ground is below him, and shows him there, turned with it.
   var view = Camera { world_width: 32.0, world_height: 32.0, view_width: 8.0, view_height: 8.0, ring: Some(PLANET) }
@@ -1678,6 +1689,29 @@ let main = () -> u8 => {
   let hover = Craft { x: 1100.0, y: 500.0 - 120.0, width: 12.0, height: 24.0, vy: 0.5 }
   if !hover.safe_on(PLANETS[1], ENGINE) { return 23 }
   if Craft { hover | vy: 3.0 }.safe_on(PLANETS[1], ENGINE) || Craft { hover | angle: 50.0 }.safe_on(PLANETS[1], ENGINE) { return 24 }
+  // Fuel: a tenth a burn, ten updates of thrust empty the tank; then it thrusts no more and
+  // falls back, standing where it was — and refuelled, it leaves again.
+  let thirsty = Engine { burn: 0.1 }
+  var tanker = Craft { x: 0.0, y: 0.0, width: 12.0, height: 24.0 }
+  tanker.land_at(1, PLANETS[1], 0.0, 52.0)
+  for _ in 0..<10 { tanker.update(PLANETS, true, 0.0, thirsty) }
+  if tanker.landed >= 0 || tanker.fuel > 0.001 || tanker.burns(true, thirsty) { return 25 }
+  let climbing = tanker.vy
+  tanker.update(PLANETS, true, 0.0, thirsty)
+  if tanker.vy <= climbing { return 26 }
+  for _ in 0..<600 {
+    tanker.update(PLANETS, true, 0.0, thirsty)
+    let _ = tanker.touch(1, PLANETS[1], hits, thirsty)
+    if tanker.landed >= 0 { break }
+  }
+  if tanker.landed != 1 || tanker.fuel > 0.001 { return 27 }
+  tanker.update(PLANETS, true, 0.0, thirsty)
+  if tanker.landed != 1 { return 28 }
+  tanker.refuel(0.4)
+  tanker.refuel(0.8)
+  if !near(tanker.fuel, 1.0, 0.0) || !tanker.burns(true, ENGINE) { return 29 }
+  tanker.update(PLANETS, true, 0.0, thirsty)
+  if tanker.landed >= 0 || !near(tanker.fuel, 0.9, 0.0001) { return 30 }
   0
 }
 
