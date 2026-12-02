@@ -888,6 +888,9 @@ of Markdown.
   the turned screen (`turned_cover`), the layers drawn shifted onto it — then drawn turned;
   the window plane and `fixed` sprites drawn upright after it; unturned, no stage at all
   (`TestRun_GameScreenTurnsTheWorld`, `examples/game/turner.lyra`);
+  **a flat plane may repeat down as well as across** (`planes.set_repeats_down` beside
+  `set_repeats`: rows past the map's foot or above its top its own again, a row mod the
+  height — a sky that goes on however far the view does; `TestRun_GamePlaneRepeatsDown`);
   **a plane may be bent round a planet** (`planes.set_ring`, `std.game.ring`'s `Ring`): its
   columns round it clockwise from the top, its rows down to the core, every column the same
   angle; drawn as two textured triangles a tile (`draw_ring`), culled by row and by cell; a

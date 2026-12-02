@@ -1319,11 +1319,18 @@ let draw_cells = (
   let last_column = if p.repeats {
     (right - right %% tile_side) / tile_side
   } else { (right / tile_side).min(p.width - 1) }
-  let first_row = ((sy + top) / tile_side).max(0)
-  let last_row = ((sy + bottom - 1) / tile_side).min(rows - 1)
+  // And a map repeating down, its rows, each its row mod the height.
+  let first_row = if p.repeats_down {
+    let y = sy + top
+    (y - y %% tile_side) / tile_side
+  } else { ((sy + top) / tile_side).max(0) }
+  let last_row = if p.repeats_down {
+    let y = sy + bottom - 1
+    (y - y %% tile_side) / tile_side
+  } else { ((sy + bottom - 1) / tile_side).min(rows - 1) }
   for row in first_row..<=last_row {
     for column in first_column..<=last_column {
-      let word = p.cells[row * p.width + column %% p.width]
+      let word = p.cells[(row %% rows) * p.width + column %% p.width]
       let tile = planes.shown_tile(i64(word & TILE_MASK))
       if tile == 0 || ((word & FRONT) != 0) != front { continue }
       let palette = i64((word & PALETTE_MASK) >> PALETTE_SHIFT)

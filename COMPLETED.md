@@ -82,6 +82,15 @@ before and after, so the object cache still hits and the program is the same.
   30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
   nine examples (Genesis and SMS among them) byte-identical before and after.
 
+### 12/02/26 — A plane that repeats down
+
+Vega's planet showed its starfield once, a 2048 × 1200 map behind the world at a quarter of
+the camera's speed, so a rocket flown high or far, the view zoomed out, came to its edge: past
+it, black. A plane could repeat across (`set_repeats`, for bands) but not down. `Plane` gains
+`repeats_down` (`planes.set_repeats_down`), and `draw_cells` takes a row mod the map's height
+as it already took a column mod its width. A flag of its own rather than `set_repeats` turned
+two-way: a flat level's background shorter than its world would otherwise show again below.
+
 ### 12/02/26 — A planet's map is open above
 
 `Entity.move_in_with` kept an entity inside every map's top edge, a planet's too, so ledges

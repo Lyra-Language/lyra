@@ -80,6 +80,61 @@ let main = () -> u8 => {
 	}
 }
 
+// A plane repeating down as well as across (planes.set_repeats_down): a 2 × 2-cell map, its
+// top-left cell green, scrolled to (-4, -4), shows the green square every 16 pixels both ways
+// across the whole screen — past the map's own 16 × 16 pixels — where a plane repeating only
+// across leaves the rows below the map black.
+func TestRun_GamePlaneRepeatsDown(t *testing.T) {
+	t.Parallel()
+	for _, down := range []bool{true, false} {
+		src := filepath.Join(t.TempDir(), "main.lyra")
+		setDown := ""
+		if down {
+			setDown = "planes.set_repeats_down(planes.PLANE_B, true)"
+		}
+		if err := os.WriteFile(src, []byte(`import std.game.screen
+import std.game.planes
+import std.game.sprites
+
+let main = () -> u8 => {
+  if !screen.open("repeats", 320, 224) { return 2 }
+  var tiles: [128]u32 = #[0; 128]
+  // Tile 1, the strip's right half, all green.
+  for row in 0..<8 {
+    for column in 8..<16 { tiles[row * 16 + column] = 0xFF00FF00 }
+  }
+  screen.load_tiles(2, tiles)
+  let map: [4]u32 = #[1, 0, 0, 0]
+  planes.write_plane(planes.PLANE_B, map, 2)
+  planes.set_repeats(planes.PLANE_B, true)
+  `+setDown+`
+  planes.set_scroll(planes.PLANE_B, -4.0, -4.0)
+  while screen.running() {
+    sprites.clear()
+    screen.show()
+  }
+  screen.close()
+  0
+}
+`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		frame := playGame(t, src, "--frames", "1")
+		green := [3]byte{0, 255, 0}
+		for _, c := range []struct {
+			x, y  int
+			green bool
+		}{
+			{4, 4, true}, {12, 4, false}, {4, 12, false}, {308, 4, true},
+			{4, 20, down}, {4, 196, down}, {308, 212, down}, {12, 196, false},
+		} {
+			if got := frame.at(c.x, c.y) == green; got != c.green {
+				t.Errorf("repeating down %v: (%d, %d) green %v, want %v", down, c.x, c.y, got, c.green)
+			}
+		}
+	}
+}
+
 // TestRun_GameCountsUpdatesNoSpriteListStarted scrolls a plane two pixels an update in a loop
 // that draws no sprites — no `sprites.clear`, which counts an update — and asks the plane,
 // after five, where it was the update before: 8, with it at 10. Uncounted, every update
