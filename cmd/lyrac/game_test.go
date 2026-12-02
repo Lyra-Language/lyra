@@ -1299,7 +1299,8 @@ let main = () -> u8 => {
 // than the cap, and an entity backed off; and a hero falling onto a crate standing on it, the
 // crate unmoved, and carried along when it is shoved; and a plank balanced on a triangle,
 // level under a hero who weighs nothing, tipped to the floor by one who does; and a seesaw, a
-// plank pinned to a fixed triangle's tip, tipped each way and never leaving it.
+// plank pinned to a fixed triangle's tip, tipped each way and never leaving it; and two planets
+// in one space, a crate on each landing on its own planet's map, stepped in parts.
 func TestRun_GameBodiesFallTumbleAndRest(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -1524,6 +1525,23 @@ let main = () -> u8 => {
   let t2 = see.bodies[pivot]
   if b2.angle > -0.3 || !near(b2.x, 100.0, 0.1) || !near(b2.y, 52.0, 0.1) { return 66 }
   if !near(t2.x, 100.0, 0.0) || !near(t2.y, 60.0, 0.0) || !near(t2.angle, 0.0, 0.0) { return 67 }
+  // Two planets in one space, a crate on each: each pulled by its own planet's middle and
+  // landing on its own map, stepped in parts — and placed and read in its own planet's map.
+  let near_planet = Ring { x: 400.0, y: 400.0, radius: 224.0, columns: 126 }
+  let far_planet = Ring { x: 1100.0, y: 500.0, radius: 160.0, columns: 126 }
+  var two = Space { planets: [near_planet, far_planet] }
+  let here = two.add_at(bodies.body(bodies.box(12.0, 12.0), 0.0, 0.0), 100.0, 30.0, 0.0, 0)
+  let there = two.add_at(bodies.body(bodies.box(12.0, 12.0), 0.0, 0.0), 500.0, 30.0, 0.0, 1)
+  for _ in 0..<200 {
+    two.begin_step()
+    two.touch_planet(0, map, 126, 0, STARTS, SHAPES)
+    two.touch_planet(1, map, 126, 0, STARTS, SHAPES)
+    two.end_step()
+  }
+  let (hx, hy, ha) = two.map_place(here)
+  let (tx, ty, ta) = two.map_place(there)
+  if !near(hx, 100.0, 0.5) || !near(hy, 58.0, 0.3) || !near(ha, 0.0, 0.5) { return 70 }
+  if !near(tx, 500.0, 0.5) || !near(ty, 58.0, 0.3) || !near(ta, 0.0, 0.5) { return 71 }
   0
 }
 
@@ -1541,6 +1559,133 @@ let ride_update = (hero: mut Entity, space: mut Space, riding: i64, cells: ref [
   hero.held_back(space.bodies[riding].pressed)
   let (dx, dy, lift, standing) = space.carried(riding)
   hero.carried_by(dx, dy, lift, standing)
+}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := captureRun(t, "run", src); code != 0 {
+		t.Errorf("case %d failed; stderr: %s", code, stderr)
+	}
+}
+
+// std.game.flight, run on the host: the nearest planet by its top edge; a craft stood on a
+// planet, upright, its way up the ground's; thrust off the ground and climbing; falling slowly
+// and upright onto the second planet, landing and standing on its ground; on its side,
+// bouncing off; a camera eased the short way round, zoomed by steps, followed in the world on
+// no planet; a camera grounded on another planet or in the world, as an entity is drawn; and a
+// lander's engine wrecking a craft come down on its side, still there until put back, and whether
+// a touch would land it.
+func TestRun_GameCraftsFlyBetweenPlanets(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	src := filepath.Join(t.TempDir(), "main.lyra")
+	if err := os.WriteFile(src, []byte(`import std.game.flight
+import std.game.flight.{ Craft, Engine }
+import std.game.ring.{ Ring, OnPlanet, InWorld, up_angle_at }
+import std.game.camera.{ Camera }
+import std.game.collision.{ Shape, Collider }
+
+const SOLID: Shape = Shape { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }
+const STARTS: [3]u32 = #[0, 0, 1]
+const SHAPES: [1]Collider = #[Collider { shape: SOLID, layers: 1, mask: 0 }]
+/// Two planets: 126 columns, ground from row 8, their tops 224 and 160 pixels from their middles.
+const PLANETS: [2]Ring = #[
+  Ring { x: 400.0, y: 400.0, radius: 224.0, columns: 126 },
+  Ring { x: 1100.0, y: 500.0, radius: 160.0, columns: 126 },
+]
+const ENGINE: Engine = Engine {}
+
+let near = pure (x: f32, want: f32, within: f32) -> bool => (x - want).abs() <= within
+
+let main = () -> u8 => {
+  let map = ground_map()
+  let hits = pure (c: Collider, x: f32, y: f32) -> bool => c.hits_map(x, y, map, 126, 0, STARTS, SHAPES, 8.0, true)
+  // Nearest by the top edge.
+  if flight.nearest(PLANETS, 700.0, 400.0) != 0 || flight.nearest(PLANETS, 900.0, 450.0) != 1 { return 1 }
+  // Stood on planet 0 at the top of its map, upright, its up the ground's.
+  var ship = Craft { x: 0.0, y: 0.0, width: 12.0, height: 24.0 }
+  ship.land_at(0, PLANETS[0], 0.0, 52.0)
+  if !near(ship.x, 400.0, 0.01) || !near(ship.y, 400.0 - 172.0, 0.01) || !near(ship.angle, 0.0, 0.01) { return 2 }
+  ship.update(PLANETS, false, 0.0, ENGINE)
+  if ship.landed != 0 || !near(ship.x, 400.0, 0.01) { return 3 }
+  // Round on planet 0, its way up the ground's there.
+  ship.land_at(0, PLANETS[0], 252.0, 52.0)
+  if !near(ship.up_angle(PLANETS), PLANETS[0].angle_at(252.0), 0.01) || !near(ship.angle, 90.0, 0.01) { return 4 }
+  // Thrust: off the ground along its nose, higher every update.
+  ship.land_at(0, PLANETS[0], 0.0, 52.0)
+  var before = ship.height_over(PLANETS[0])
+  for _ in 0..<30 {
+    ship.update(PLANETS, true, 0.0, ENGINE)
+    if ship.touch(0, PLANETS[0], hits, ENGINE) { return 5 }
+  }
+  if ship.landed != -1 || ship.height_over(PLANETS[0]) < before + 20.0 { return 6 }
+  // Over planet 1's top, upright and falling slowly: it lands there, standing on its ground
+  // (its middle half its height over the ground's top, 64 down the map).
+  var lander = Craft { x: 1100.0, y: 500.0 - 160.0 - 30.0, width: 12.0, height: 24.0 }
+  var landed_after = -1
+  for t in 0..<200 {
+    lander.update(PLANETS, false, 0.0, ENGINE)
+    if lander.touch(1, PLANETS[1], hits, ENGINE) && lander.landed == 1 { landed_after = t }
+    if lander.landed == 1 { break }
+  }
+  if landed_after < 0 || lander.bumped { return 7 }
+  if !near(lander.at_y, 64.0 - 12.0, 0.6) || !near(lander.angle, 0.0, 0.5) { return 8 }
+  // Coming down on its side, it bounces off, not landed.
+  var side = Craft { x: 1100.0, y: 500.0 - 160.0 - 30.0, width: 12.0, height: 24.0, angle: 90.0 }
+  var bumped = false
+  for _ in 0..<200 {
+    side.update(PLANETS, false, 0.0, ENGINE)
+    let _ = side.touch(1, PLANETS[1], hits, ENGINE)
+    if side.bumped { bumped = true }
+    if side.landed >= 0 { return 9 }
+  }
+  if !bumped { return 10 }
+  // A camera eased the short way round, and zoomed by steps.
+  var view = Camera { world_width: 2000.0, world_height: 1000.0, view_width: 320.0, view_height: 224.0, angle: 170.0 }
+  view.ease_angle(-170.0, 5.0)
+  if !near(view.angle, 175.0, 0.01) { return 11 }
+  view.ease_zoom(0.5, 0.1)
+  if !near(view.zoom, 0.9, 0.001) { return 12 }
+  // Followed in the world: centred, on no planet.
+  view.ring = Some(PLANETS[0])
+  view.follow_in_world(1000.0, 300.0, 12.0, 24.0)
+  if view.ring.is_some() || !near(view.x, 1000.0 + 6.0 - 160.0, 0.5) || !near(view.y, 300.0 + 12.0 - 112.0, 0.5) { return 13 }
+  // Grounded on a planet: shown by that planet, whatever the camera's.
+  let on_far = view.grounded(OnPlanet(PLANETS[1]))
+  match on_far.ring {
+    Some(r) => { if !near(r.x, 1100.0, 0.0) { return 14 } },
+    None => return 15,
+  }
+  if view.grounded(InWorld).ring.is_some() { return 16 }
+  if !near(up_angle_at(PLANETS[1], 1100.0 + 50.0, 500.0), 90.0, 0.01) { return 17 }
+  // A lander's engine: on its side it is wrecked where it struck, and stays there.
+  let lander_engine = Engine { crashes: true }
+  var wreck = Craft { x: 1100.0, y: 500.0 - 160.0 - 30.0, width: 12.0, height: 24.0, angle: 90.0 }
+  for _ in 0..<200 {
+    wreck.update(PLANETS, false, 0.0, lander_engine)
+    let _ = wreck.touch(1, PLANETS[1], hits, lander_engine)
+    if wreck.crashed { break }
+  }
+  if !wreck.crashed || wreck.landed >= 0 || wreck.bumped { return 20 }
+  let (wx, wy) = (wreck.x, wreck.y)
+  wreck.update(PLANETS, true, 1.0, lander_engine)
+  if !near(wreck.x, wx, 0.0) || !near(wreck.y, wy, 0.0) || wreck.touch(1, PLANETS[1], hits, lander_engine) { return 21 }
+  // Put back, it stands again.
+  wreck.land_at(1, PLANETS[1], 0.0, 52.0)
+  if wreck.crashed || wreck.landed != 1 { return 22 }
+  // Slow and upright over the ground, safe; fast or tilted, not.
+  let hover = Craft { x: 1100.0, y: 500.0 - 120.0, width: 12.0, height: 24.0, vy: 0.5 }
+  if !hover.safe_on(PLANETS[1], ENGINE) { return 23 }
+  if Craft { hover | vy: 3.0 }.safe_on(PLANETS[1], ENGINE) || Craft { hover | angle: 50.0 }.safe_on(PLANETS[1], ENGINE) { return 24 }
+  0
+}
+
+/// A planet's map: 126 columns, solid from row 8 down.
+let ground_map = pure () -> [3528]u32 => {
+  var map: [3528]u32 = #[0; 3528]
+  for r in 8..<28 { for c in 0..<126 { map[r * 126 + c] = 1 } }
+  map
 }
 `), 0o644); err != nil {
 		t.Fatal(err)

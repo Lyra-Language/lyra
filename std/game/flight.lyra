@@ -1,0 +1,278 @@
+module std.game.flight
+//! Flight between planets — a rocket, a ship — in one world, with no loading between them: a
+//! [Craft] flies in the world's own pixels under the nearest planet's pull, turned and thrust
+//! by the game, and lands on whichever planet it touches gently and upright, standing there in
+//! that planet's unrolled map (`std.game.ring`) until it is thrust off again.
+//!
+//! ```
+//! import std.game.flight
+//! import std.game.flight.{ Craft, Engine }
+//!
+//! const ENGINE: Engine = Engine {}
+//! var ship = Craft { x: 0.0, y: 0.0, width: 12.0, height: 24.0 }
+//! ship.land_at(0, PLANETS[0], 300.0, 52.0)         // standing on planet 0
+//! // each update:
+//! ship.update(PLANETS, pad.held(b, pad.A), turn, ENGINE)
+//! for k in 0..<2 { ship.touch(k, PLANETS[k], (c, x, y) => levels[k].hits(c, x, y), ENGINE) }
+//! view.ease_angle(-ship.up_angle(PLANETS), 2.0)     // the nearest planet's up kept up
+//! ```
+//!
+//! **Only the nearest planet pulls** (nearest by its top edge, `Ring.radius`), at the
+//! engine's `gravity` there, falling off as the square of the distance from its middle — so a
+//! craft between two is pulled by the one it is closer to, and the way up the camera keeps
+//! ([up_angle]) is that planet's: on the ground it is the ground's, so taking off and landing
+//! turn nothing.
+//!
+//! **Landing is the game's map's to say** ([touch]): the craft's box, upright in the planet's
+//! unrolled map, tested by a function the game gives — Vega's `Level.hits` for that planet.
+//! Touching slower than the engine's `safe_speed` each way and tilted no more than its
+//! `safe_tilt` from the ground, it lands; else it bounces off, `bumped` for the update — or,
+//! the engine's `crashes` set (a lander's rule), it is wrecked there, `crashed`, still until the
+//! game puts it back. [Craft.safe_on] says beforehand which a touch would be.
+
+import std.game.ring.{ Ring, up_angle_at, TURN_DEGREES, TURN_RADIANS }
+import std.game.collision.{ Collider, Shape }
+
+/// How a craft flies, in pixels and degrees an update: its push along its nose while thrust,
+/// its turn, a planet's pull at the planet's top edge, the fastest it goes, and how gently it
+/// must touch down to land — slower than `safe_speed` and within `safe_tilt` degrees of
+/// upright — else it bounces back at `bounce` of its speed. Thrust from the ground, it leaves
+/// at `lift_off`.
+pub struct Engine {
+  thrust: f32 = 0.12,
+  turn: f32 = 3.0,
+  gravity: f32 = 0.08,
+  top_speed: f32 = 4.0,
+  safe_speed: f32 = 1.5,
+  safe_tilt: f32 = 35.0,
+  bounce: f32 = 0.4,
+  /// Whether a touch too hard or askew wrecks the craft (`crashed`) — a lander's rule — rather
+  /// than bouncing it off.
+  crashes: bool = false,
+  lift_off: f32 = 1.0,
+}
+
+/// A craft: its middle in the world (`x`, `y`), its box `width` × `height` about it, its speed,
+/// and its nose's way, `angle` degrees clockwise from straight up in the world. Standing on a
+/// planet (`landed`, its place among the game's planets; -1 flying), its middle is at
+/// (`at_x`, `at_y`) of that planet's unrolled map. `bumped`, it hit a planet too hard this
+/// update. `mask` is the layers of the map it lands on. `was_x`, `was_y`: where the last update
+/// found it.
+pub struct Craft {
+  x: f32,
+  y: f32,
+  width: f32,
+  height: f32,
+  vx: f32 = 0.0,
+  vy: f32 = 0.0,
+  angle: f32 = 0.0,
+  landed: i64 = -1,
+  at_x: f32 = 0.0,
+  at_y: f32 = 0.0,
+  bumped: bool = false,
+  /// Wrecked on a planet — touched it too hard or askew, its engine's `crashes` set — where it
+  /// is, still, until the game puts it back ([land_at]).
+  crashed: bool = false,
+  mask: u32 = 0xFFFFFFFF,
+  was_x: f32 = 0.0,
+  was_y: f32 = 0.0,
+}
+
+/// Which of `planets` is nearest world point (`x`, `y`) — by its top edge: the one whose pull a
+/// craft there feels. -1 with none.
+pub let nearest<const P: i64> = pure (planets: ref [P]Ring, x: f32, y: f32) -> i64 => {
+  var best: i64 = -1
+  var least: f32 = 0.0
+  for k in 0..<P {
+    let r = planets[k]
+    let dx = x - r.x
+    let dy = y - r.y
+    let gap = (dx * dx + dy * dy).sqrt() - r.radius
+    if best < 0 || gap < least {
+      best = k
+      least = gap
+    }
+  }
+  best
+}
+
+impl Craft {
+  /// Stood on planet `planet` (`ring`) with its middle at (`x`, `y`) of its unrolled map,
+  /// upright on the ground there and still.
+  pub let land_at = (self: mut, planet: i64, ring: Ring, x: f32, y: f32) -> void => {
+    self.crashed = false
+    self.landed = planet
+    self.at_x = ring.wrapped(x)
+    self.at_y = y
+    self.vx = 0.0
+    self.vy = 0.0
+    self.stand(ring)
+    self.was_x = self.x
+    self.was_y = self.y
+  }
+
+  /// An update: standing, it stays where it stands — or, `thrusting`, leaves the ground along
+  /// its nose; flying, it turns by `turning` (-1 left to 1 right) times the engine's turn, is
+  /// pulled by the nearest of `planets`, pushed along its nose while `thrusting`, and moves.
+  /// Then [touch] each planet it may land on.
+  pub let update<const P: i64> = (
+    self: mut,
+    planets: ref [P]Ring,
+    thrusting: bool,
+    turning: f32,
+    engine: Engine
+  ) -> void => {
+    self.was_x = self.x
+    self.was_y = self.y
+    self.bumped = false
+    if self.crashed { return }
+    if self.landed >= 0 && self.landed < P {
+      if !thrusting {
+        self.stand(planets[self.landed])
+        return
+      }
+      // Off the ground along its nose, its way up there.
+      self.landed = -1
+      let (nx, ny) = nose(self.angle)
+      self.vx = nx * engine.lift_off
+      self.vy = ny * engine.lift_off
+    }
+    self.angle = turned(self.angle + turning.clamp(-1.0, 1.0) * engine.turn)
+    let k = nearest(planets, self.x, self.y)
+    if k >= 0 {
+      let r = planets[k]
+      let dx = r.x - self.x
+      let dy = r.y - self.y
+      let d = (dx * dx + dy * dy).sqrt()
+      if d > 0.001 {
+        let pull = engine.gravity * (r.radius / d) * (r.radius / d)
+        self.vx += pull * dx / d
+        self.vy += pull * dy / d
+      }
+    }
+    if thrusting {
+      let (nx, ny) = nose(self.angle)
+      self.vx += nx * engine.thrust
+      self.vy += ny * engine.thrust
+    }
+    let speed = (self.vx * self.vx + self.vy * self.vy).sqrt()
+    if speed > engine.top_speed {
+      self.vx = self.vx * engine.top_speed / speed
+      self.vy = self.vy * engine.top_speed / speed
+    }
+    self.x += self.vx
+    self.y += self.vy
+  }
+
+  /// Whether flying it touches planet `planet` (`ring`) — its box upright in the planet's
+  /// unrolled map, tested by `hits` (a collider on the craft's `mask`, its top-left there, as
+  /// Vega's `Level.hits` takes it) — and if so, lands there, gently and upright enough, or
+  /// bounces off (`bumped`). Nothing while it stands.
+  pub let touch = (
+    self: mut,
+    planet: i64,
+    ring: Ring,
+    hits: pure (Collider, f32, f32) -> bool,
+    engine: Engine
+  ) -> bool => {
+    if self.landed >= 0 || self.crashed { return false }
+    let body = Collider {
+      shape: Shape { x: 0.0, y: 0.0, width: self.width, height: self.height },
+      layers: 0,
+      mask: self.mask
+    }
+    let (ux, uy) = ring.unrolled_at(self.x, self.y)
+    if !hits(body, ux - self.width / 2.0, uy - self.height / 2.0) { return false }
+    let dx = self.x - ring.x
+    let dy = self.y - ring.y
+    let d = (dx * dx + dy * dy).sqrt().max(0.001)
+    let (upx, upy) = (dx / d, dy / d)
+    if self.gentle(ring, engine) {
+      // Down on the ground: stood where it touched, raised clear of it.
+      var y = uy
+      for _ in 0..<128 {
+        if !hits(body, ux - self.width / 2.0, y - self.height / 2.0) { break }
+        y -= 0.5
+      }
+      self.land_at(planet, ring, ux, y)
+      return true
+    }
+    // Too hard or askew: wrecked where it struck, or backed off the ground, bounced.
+    let away = self.vx * upx + self.vy * upy
+    if engine.crashes {
+      self.crashed = true
+      self.vx = 0.0
+      self.vy = 0.0
+      return true
+    }
+    if away < 0.0 {
+      self.vx -= (1.0 + engine.bounce) * away * upx
+      self.vy -= (1.0 + engine.bounce) * away * upy
+    }
+    for _ in 0..<64 {
+      let (bx, by) = ring.unrolled_at(self.x, self.y)
+      if !hits(body, bx - self.width / 2.0, by - self.height / 2.0) { break }
+      self.x += upx * 0.5
+      self.y += upy * 0.5
+    }
+    self.bumped = true
+    true
+  }
+
+  /// Whether touching planet `ring` now would land it — slow enough towards and across the
+  /// ground, upright enough on it — as [touch] judges it: what a lander's readout shows.
+  pub let safe_on = pure (self, ring: Ring, engine: Engine) -> bool =>
+    self.gentle(ring, engine)
+
+  /// The way up at the craft — the nearest planet's, away from its middle — in degrees
+  /// clockwise: a camera turned by minus it keeps that planet below, as it did on the ground.
+  pub let up_angle<const P: i64> = pure (self, planets: ref [P]Ring) -> f32 => {
+    let k = if self.landed >= 0 && self.landed < P {
+      self.landed
+    } else { nearest(planets, self.x, self.y) }
+    if k < 0 { 0.0 } else { up_angle_at(planets[k], self.x, self.y) }
+  }
+
+  /// How high it is above planet `ring`'s top edge, in pixels: what a camera zooms out by.
+  pub let height_over = pure (self, ring: Ring) -> f32 => {
+    let dx = self.x - ring.x
+    let dy = self.y - ring.y
+    (dx * dx + dy * dy).sqrt() - ring.radius
+  }
+
+  /// Whether its speed towards and across planet `ring`'s ground and its tilt from upright there
+  /// are within the engine's safe ones.
+  let gentle = pure (self, ring: Ring, engine: Engine) -> bool => {
+    let dx = self.x - ring.x
+    let dy = self.y - ring.y
+    let d = (dx * dx + dy * dy).sqrt().max(0.001)
+    let (upx, upy) = (dx / d, dy / d)
+    let away = self.vx * upx + self.vy * upy
+    let across = self.vx * -upy + self.vy * upx
+    let (ux, _) = ring.unrolled_at(self.x, self.y)
+    let tilt = turned(self.angle - ring.angle_at(ux))
+    -away <= engine.safe_speed &&
+      across.abs() <= engine.safe_speed &&
+      tilt.abs() <= engine.safe_tilt
+  }
+
+  /// Where it stands put in the world: its middle where the ring has (`at_x`, `at_y`), upright
+  /// on the ground there.
+  let stand = (self: mut, ring: Ring) -> void => {
+    let (wx, wy) = ring.world_at(self.at_x, self.at_y)
+    self.x = wx
+    self.y = wy
+    self.angle = ring.angle_at(self.at_x)
+    self.vx = 0.0
+    self.vy = 0.0
+  }
+}
+
+/// The way `angle` degrees clockwise from straight up points: a unit step in the world.
+let nose = pure (angle: f32) -> (f32, f32) => {
+  let a = angle * TURN_RADIANS / TURN_DEGREES
+  (a.sin(), -a.cos())
+}
+
+/// `angle` brought within a half turn either way of 0.
+let turned = pure (angle: f32) -> f32 => angle - 360.0 * f32((angle / 360.0).round())

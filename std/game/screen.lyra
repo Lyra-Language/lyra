@@ -277,6 +277,7 @@ pub let updates_due = () -> i64 => {
   if paused { return 0 }
   if limit > 0 {
     ran_since_show += 1
+    follow_script()
     return 1
   }
   let now = i64(ticks_ns())
@@ -697,6 +698,11 @@ var paused = false
 /// Frames shown, and — played with `--frames` — how many to show.
 var frame: i64 = 0
 var limit: i64 = 0
+/// A played run's pad, update by update (`--script`): from each entry's update on, its buttons
+/// are held, until the next — so a check walks, boards and flies a game as a person would.
+var script: [](i64, u16) = []
+/// Updates run under a script so far.
+var scripted_updates: i64 = 0
 var ppm_path: string = ""
 var save_path: string = ""
 /// The clock: when it was last read, and the time not yet spent on updates.
@@ -837,7 +843,8 @@ let end_stage = (r: Renderer, t: f32, angle: f32, zoom: f32) -> void => {
   draw_sprites(r, true, t, 0, height(), false)
 }
 
-/// `--frames N`, `--ppm FILE` and `--hold BUTTONS`, from the program's arguments — or
+/// `--frames N`, `--ppm FILE`, `--hold BUTTONS` and `--script UPDATE:BUTTONS;…` (pad 1 held as
+/// each entry says from its update on, buttons joined by `+`), from the program's arguments — or
 /// `false`, having said what is wrong.
 let read_arguments = () -> bool => {
   let args = program_args()
@@ -862,6 +869,14 @@ let read_arguments = () -> bool => {
           return false
         },
       }
+    } else if args[i] == "--script" {
+      match scripted(value) {
+        Ok(steps) => { script = steps },
+        Err(why) => {
+          println("--script takes UPDATE:BUTTONS entries apart by ;, buttons joined by +: ${why}")
+          return false
+        },
+      }
     } else if args[i] == "--hold" {
       match pad.buttons_named(value) {
         Ok(buttons) => pad.hold(buttons),
@@ -877,6 +892,44 @@ let read_arguments = () -> bool => {
     i += 2
   }
   true
+}
+
+/// The script's buttons for the update about to run held (`pad.hold`): the last entry at or
+/// before it.
+let follow_script = () -> void => {
+  if script.len() == 0 { return }
+  var held: u16 = 0
+  for (from, buttons) in script {
+    if from <= scripted_updates { held = buttons }
+  }
+  pad.hold(held)
+  scripted_updates += 1
+}
+
+/// `--script`'s entries — `40:up;45:a+left;120:` — as (update, buttons), in order; or which
+/// is wrong.
+let scripted = pure (text: string) -> Result<[](i64, u16), string> => {
+  var out: [](i64, u16) = []
+  for entry in text.split(";") {
+    let item = entry.trim()
+    if item.len() == 0 { continue }
+    let parts = item.split(":")
+    if parts.len() != 2 { return Err("${item} is not UPDATE:BUTTONS") }
+    let Some(from) = parts[0]
+      .trim()
+      .parse_i64() else { return Err("${parts[0]} is not an update") }
+    let names = parts[1].trim()
+    var buttons: u16 = 0
+    if names.len() > 0 {
+      match pad.buttons_named(names.replace("+", ",")) {
+        Ok(b) => { buttons = b },
+        Err(name) => return Err("${name} is no button"),
+      }
+    }
+    out.push((from, buttons))
+  }
+  out.sort_by((a, b) => a.0 <=> b.0)
+  Ok(out)
 }
 
 /// A texture of `pixels`, `width` wide.

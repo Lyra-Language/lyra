@@ -44,7 +44,7 @@ module std.game.camera
 
 import std.game.planes
 import std.game.screen
-import std.game.ring.{ Ring }
+import std.game.ring.{ Ring, Grounding, OnCameraPlanet, InWorld, OnPlanet }
 
 /// The part of the screen what a camera follows may move in without the view moving, in
 /// screen pixels: `left` ≤ x and x + its width ≤ `right`, and the same down.
@@ -129,6 +129,42 @@ impl Camera {
       self.view_height,
       self.world_height
     )
+  }
+
+  /// The view centred on the world's rectangle `x`, `y`, `width` × `height`, at a whole pixel,
+  /// whatever its zone and wherever the world's edges are, and on no planet: what follows a
+  /// craft flying between planets, which the screen turns about.
+  pub let follow_in_world = (
+    self: mut,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32
+  ) -> void => {
+    self.ring = None
+    self.x = whole(x + (width - self.view_width) / 2.0)
+    self.y = whole(y + (height - self.view_height) / 2.0)
+  }
+
+  /// The turn moved towards `target` degrees by at most `most`, the short way round: a turn
+  /// eased rather than jumped.
+  pub let ease_angle = (self: mut, target: f32, most: f32) -> void => {
+    let gap = target - self.angle
+    let short = gap - 360.0 * f32((gap / 360.0).round())
+    self.angle += short.clamp(-most, most)
+  }
+
+  /// The zoom moved towards `target` by at most `most`.
+  pub let ease_zoom = (self: mut, target: f32, most: f32) -> void => {
+    self.zoom += (target - self.zoom).clamp(-most, most)
+  }
+
+  /// The camera that shows something placed as `grounding` says: this one, or this one in the
+  /// world's own places or on another planet — where an entity of another planet is drawn.
+  pub let grounded = pure (self, grounding: Grounding) -> Camera => match grounding {
+    OnCameraPlanet => self,
+    InWorld => Camera { self | ring: None },
+    OnPlanet(r) => Camera { self | ring: Some(r) },
   }
 
   /// The view a step of `speed` pixels towards top-left (`x`, `y`) along the straight line — the

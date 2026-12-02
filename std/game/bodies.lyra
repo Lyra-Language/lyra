@@ -195,6 +195,9 @@ pub struct Body {
   lift: f32 = 0.0,
   carry_x: f32 = 0.0,
   carry_y: f32 = 0.0,
+  /// Which of the space's `planets` it is on — whose middle pulls it, whose map it lands on and
+  /// whose unrolled map it is placed and read in. With no planets listed, the space's `ring`.
+  planet: i64 = 0,
   /// A driven body's mass: what it weighs on a rigid body it stands on, pulled by its
   /// `gravity` — pressing a crate onto the floor, tipping a plank. 0 weighs nothing.
   mass: f32 = 0.0,
@@ -311,6 +314,9 @@ pub struct Contact {
 pub struct Space {
   bodies: []Body = [],
   ring: Maybe<Ring> = None,
+  /// Several planets in one world, each body on one of them (`Body.planet`): in place of
+  /// `ring`, which a space of one planet keeps.
+  planets: []Ring = [],
   down_x: f32 = 0.0,
   down_y: f32 = 1.0,
   tile_size: f32 = 8.0,
@@ -319,6 +325,8 @@ pub struct Space {
   contacts: []Contact = [],
   /// Points of two bodies held together, each free to turn about it ([pin]).
   pins: []Pin = [],
+  /// The last step's touches while a step is under way: what each is warmed from.
+  last: []Contact = [],
 }
 
 /// A pin: a point of body `a` held to a point of body `b` — or, `b` -1, to a point of the
@@ -341,13 +349,21 @@ impl Space {
     self.bodies.len() - 1
   }
 
-  /// `b` put in the space with its middle at (`x`, `y`) of the map, turned `degrees` from
-  /// the ground there ([world_at]): its index in `bodies`.
-  pub let add_at = (self: mut, b: Body, x: f32, y: f32, degrees: f32 = 0.0) -> i64 => {
-    let (wx, wy) = self.world_at(x, y)
-    let angle = degrees / DEGREES_PER_RADIAN + self.ground_turn(x)
+  /// `b` put in the space with its middle at (`x`, `y`) of the map — planet `planet`'s, among
+  /// several — turned `degrees` from the ground there ([world_at]): its index in `bodies`.
+  pub let add_at = (
+    self: mut,
+    b: Body,
+    x: f32,
+    y: f32,
+    degrees: f32 = 0.0,
+    planet: i64 = 0
+  ) -> i64 => {
+    let (wx, wy) = self.world_at(x, y, planet)
+    let angle = degrees / DEGREES_PER_RADIAN + self.ground_turn(x, planet)
     self.add(Body {
-      b | x: wx,
+      b | planet: planet,
+      x: wx,
       y: wy,
       angle: angle,
       was_x: wx,
@@ -373,36 +389,49 @@ impl Space {
   /// Driven body `i` put with its middle at (`x`, `y`) of the map, turned `degrees` from the
   /// ground there ([Body.drive]): what it walks into is pushed along.
   pub let drive_at = (self: mut, i: i64, x: f32, y: f32, degrees: f32 = 0.0) -> void => {
-    let (wx, wy) = self.world_at(x, y)
-    self.bodies[i].drive(wx, wy, degrees / DEGREES_PER_RADIAN + self.ground_turn(x))
+    let planet = self.bodies[i].planet
+    let (wx, wy) = self.world_at(x, y, planet)
+    self.bodies[i].drive(
+      wx,
+      wy,
+      degrees / DEGREES_PER_RADIAN + self.ground_turn(x, planet)
+    )
   }
 
   /// Where body `i`'s middle is in the map, and how far it is turned from the ground there in
   /// degrees clockwise: what an entity living in the map shows it by.
   pub let map_place = pure (self, i: i64) -> (f32, f32, f32) => {
     let b = self.bodies[i]
-    let (x, y) = self.map_at(b.x, b.y)
-    (x, y, (b.angle - self.ground_turn(x)) * DEGREES_PER_RADIAN)
+    let (x, y) = self.map_at(b.x, b.y, b.planet)
+    (x, y, (b.angle - self.ground_turn(x, b.planet)) * DEGREES_PER_RADIAN)
   }
 
-  /// Where (`x`, `y`) of the map is in the world: bent round the ring, or the same point.
-  pub let world_at = pure (self, x: f32, y: f32) -> (f32, f32) => match self.ring {
-    Some(r) => r.world_at(x, y),
-    None => (x, y),
-  }
+  /// The ring of planet `planet`: of its `planets`, or the space's `ring` where it lists none.
+  pub let ring_of = pure (self, planet: i64) -> Maybe<Ring> =>
+    if planet >= 0 && planet < self.planets.len() { Some(self.planets[planet]) } else { self.ring }
+
+  /// Where (`x`, `y`) of the map — planet `planet`'s — is in the world: bent round the ring,
+  /// or the same point.
+  pub let world_at = pure (self, x: f32, y: f32, planet: i64 = 0) -> (f32, f32) =>
+    match self.ring_of(planet) {
+      Some(r) => r.world_at(x, y),
+      None => (x, y),
+    }
 
   /// Where world point (`wx`, `wy`) is in the map: [world_at]'s way back.
-  pub let map_at = pure (self, wx: f32, wy: f32) -> (f32, f32) => match self.ring {
-    Some(r) => r.unrolled_at(wx, wy),
-    None => (wx, wy),
-  }
+  pub let map_at = pure (self, wx: f32, wy: f32, planet: i64 = 0) -> (f32, f32) =>
+    match self.ring_of(planet) {
+      Some(r) => r.unrolled_at(wx, wy),
+      None => (wx, wy),
+    }
 
   /// How far the ground at `x` of the map is turned, in radians clockwise: round a planet, its
   /// angle there; on a flat map, none.
-  pub let ground_turn = pure (self, x: f32) -> f32 => match self.ring {
-    Some(r) => r.angle_at(x) / DEGREES_PER_RADIAN,
-    None => 0.0,
-  }
+  pub let ground_turn = pure (self, x: f32, planet: i64 = 0) -> f32 =>
+    match self.ring_of(planet) {
+      Some(r) => r.angle_at(x) / DEGREES_PER_RADIAN,
+      None => 0.0,
+    }
 
   /// An update of the bodies over a map — `std.game.collision`'s tables: `cells` `width` a
   /// row, tile `t`'s colliders `shapes[starts[t - first_tile]]` up to the next start.
@@ -419,7 +448,8 @@ impl Space {
   }
 
   /// [step] over a map with colliders of its own too, in the map's pixels, as
-  /// `std.game.collision`'s `hits_any` takes them.
+  /// `std.game.collision`'s `hits_any` takes them — every body landing on it, or only those on
+  /// planet `planet` (0 or more).
   pub let step_with<const N: i64, const M: i64, const K: i64, const P: i64> = (
     self: mut,
     cells: ref [N]u32,
@@ -427,18 +457,62 @@ impl Space {
     first_tile: u32,
     starts: ref [M]u32,
     shapes: ref [K]Collider,
+    own: ref [P]Collider,
+    planet: i64 = -1
+  ) -> void => {
+    self.begin_step()
+    self.touch_planet_with(planet, cells, width, first_tile, starts, shapes, own)
+    self.end_step()
+  }
+
+  /// A step in parts, for a world of several planets, each its own map: [begin_step], then
+  /// [touch_planet] (or [touch_planet_with]) for each planet's map, then [end_step] — one step,
+  /// every body landing on its own planet's map.
+  pub let begin_step = (self: mut) -> void => {
+    self.pull()
+    self.last = self.contacts
+    self.contacts = []
+  }
+
+  /// The bodies on planet `planet` (every body, for -1) touching its map: a step's middle part.
+  pub let touch_planet<const N: i64, const M: i64, const K: i64> = (
+    self: mut,
+    planet: i64,
+    cells: ref [N]u32,
+    width: i64,
+    first_tile: u32,
+    starts: ref [M]u32,
+    shapes: ref [K]Collider
+  ) -> void => {
+    let none: [0]Collider = #[]
+    self.touch_planet_with(planet, cells, width, first_tile, starts, shapes, none)
+  }
+
+  /// [touch_planet] with the map's own colliders too.
+  pub let touch_planet_with<const N: i64, const M: i64, const K: i64, const P: i64> = (
+    self: mut,
+    planet: i64,
+    cells: ref [N]u32,
+    width: i64,
+    first_tile: u32,
+    starts: ref [M]u32,
+    shapes: ref [K]Collider,
     own: ref [P]Collider
   ) -> void => {
-    let n = self.bodies.len()
-    self.pull()
-    let before = self.contacts
-    self.contacts = []
-    for i in 0..<n {
-      if self.bodies[i].moves() && self.bodies[i].alive {
+    for i in 0..<self.bodies.len() {
+      let b = self.bodies[i]
+      if b.moves() && b.alive && (planet < 0 || b.planet == planet) {
         self.touch_map(i, cells, width, first_tile, starts, shapes)
         self.touch_own(i, own)
       }
     }
+  }
+
+  /// The end of a step: the bodies' touches with each other, all settled, the bodies moved and
+  /// pushed apart, and the driven ones measured.
+  pub let end_step = (self: mut) -> void => {
+    let n = self.bodies.len()
+    let before = self.last
     for i in 0..<n {
       for j in (i + 1)..<n { self.touch_bodies(i, j) }
     }
@@ -474,9 +548,12 @@ impl Space {
   pub let carried = pure (self, i: i64) -> (f32, f32, f32, bool) => {
     let b = self.bodies[i]
     if !b.standing { return (0.0, 0.0, 0.0, false) }
-    let (x0, y0) = self.map_at(b.x, b.y)
-    let (x1, y1) = self.map_at(b.x + b.carry_x, b.y + b.carry_y)
-    let across = match self.ring { Some(r) => r.toward(x0, x1), None => x1 - x0 }
+    let (x0, y0) = self.map_at(b.x, b.y, b.planet)
+    let (x1, y1) = self.map_at(b.x + b.carry_x, b.y + b.carry_y, b.planet)
+    let across = match self.ring_of(b.planet) {
+      Some(r) => r.toward(x0, x1),
+      None => x1 - x0
+    }
     (across, y1 - y0, b.lift, true)
   }
 
@@ -493,7 +570,7 @@ impl Space {
         if c.standing && (c.a == i || c.b == i) { points += 1 }
       }
       if points == 0 { continue }
-      let (ux, uy) = self.up_at(d.x, d.y)
+      let (ux, uy) = self.up_at(d.x, d.y, d.planet)
       let push = d.mass * d.gravity / f32(points)
       for c in self.contacts {
         if !c.standing || (c.a != i && c.b != i) { continue }
@@ -591,21 +668,22 @@ impl Space {
     if a.driven == b.driven { return false }
     let (into_x, into_y) = if a.driven { (-c.nx, -c.ny) } else { (c.nx, c.ny) }
     let rider = if a.driven { a } else { b }
-    let (ux, uy) = self.up_at(rider.x, rider.y)
+    let (ux, uy) = self.up_at(rider.x, rider.y, rider.planet)
     into_x * ux + into_y * uy >= 0.7071
   }
 
   /// The way up at world point (`x`, `y`): away from the ring's middle, or against the way
   /// down.
-  let up_at = pure (self, x: f32, y: f32) -> (f32, f32) => match self.ring {
-    Some(r) => {
-      let dx = x - r.x
-      let dy = y - r.y
-      let d = (dx * dx + dy * dy).sqrt()
-      if d > 0.001 { (dx / d, dy / d) } else { (0.0, -1.0) }
-    },
-    None => (-self.down_x, -self.down_y),
-  }
+  let up_at = pure (self, x: f32, y: f32, planet: i64) -> (f32, f32) =>
+    match self.ring_of(planet) {
+      Some(r) => {
+        let dx = x - r.x
+        let dy = y - r.y
+        let d = (dx * dx + dy * dy).sqrt()
+        if d > 0.001 { (dx / d, dy / d) } else { (0.0, -1.0) }
+      },
+      None => (-self.down_x, -self.down_y),
+    }
 
   /// How far each driven body is still in the rigid bodies it touched, where the step left
   /// them: its `pressed`
@@ -663,7 +741,7 @@ impl Space {
       b.was_y = b.y
       b.was_angle = b.angle
       if b.moves() && b.alive {
-        if let Some(r) = self.ring {
+        if let Some(r) = self.ring_of(b.planet) {
           let dx = r.x - b.x
           let dy = r.y - b.y
           let d = (dx * dx + dy * dy).sqrt()
@@ -704,14 +782,15 @@ impl Space {
   ) -> void => {
     if width <= 0 || starts[starts.len() - 1] == 0 { return }
     let b = self.bodies[i]
+    let ring = self.ring_of(b.planet)
     let rows = cells.len() / width
-    let ts = match self.ring { Some(r) => r.tile_size, None => self.tile_size }
+    let ts = match ring { Some(r) => r.tile_size, None => self.tile_size }
     let far = b.form.reach() + ts
     var first_row: i64 = 0
     var last_row: i64 = 0
     var first_column: i64 = 0
     var last_column: i64 = 0
-    match self.ring {
+    match ring {
       Some(r) => {
         let (ux, uy) = r.unrolled_at(b.x, b.y)
         first_row = ((uy - far) / ts).floor()
@@ -794,7 +873,7 @@ impl Space {
           if !open[0] && !open[1] && !open[2] && !open[3] { continue }
           let x0 = f32(column) * ts + s.x
           let y0 = f32(row) * ts + s.y
-          let ground = self.tile_placed(x0, y0, x0 + s.width, y0 + s.height, open)
+          let ground = tile_placed(ring, x0, y0, x0 + s.width, y0 + s.height, open)
           let m = collide(ground, body_shape)
           for p in 0..<m.count { self.contacts.push(touching(-1, i, m, p)) }
         }
@@ -802,51 +881,17 @@ impl Space {
     }
   }
 
-  /// A tile's box from (`x0`, `y0`) to (`x1`, `y1`) of the map in the world: bent round the
-  /// ring, or where it is.
-  let tile_placed = pure (
-    self,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    open: [4]bool
-  ) -> Placed => {
-    var xs: [4]f32 = #[x0, x1, x1, x0]
-    var ys: [4]f32 = #[y0, y0, y1, y1]
-    if let Some(r) = self.ring {
-      // Never past the core.
-      let deepest = r.radius - 0.5
-      for k in 0..<4 {
-        let (wx, wy) = r.world_at(xs[k], ys[k].min(deepest))
-        xs[k] = wx
-        ys[k] = wy
-      }
-    }
-    var p = Placed {
-      radius: 0.0,
-      corners: 4,
-      x: (xs[0] + xs[2]) / 2.0,
-      y: (ys[0] + ys[2]) / 2.0,
-      xs: #[xs[0], xs[1], xs[2], xs[3], 0.0, 0.0, 0.0, 0.0],
-      ys: #[ys[0], ys[1], ys[2], ys[3], 0.0, 0.0, 0.0, 0.0],
-      nxs: #[0.0; 8],
-      nys: #[0.0; 8],
-      open: #[open[0], open[1], open[2], open[3], false, false, false, false],
-    }
-    with_normals(p)
-  }
-
   /// Body `i`'s touches with the map's own colliders near it — a wide one round a planet
   /// bent a tile's width at a time.
   let touch_own<const P: i64> = (self: mut, i: i64, own: ref [P]Collider) -> void => {
     if P == 0 { return }
     let b = self.bodies[i]
-    let ts = match self.ring { Some(r) => r.tile_size, None => self.tile_size }
+    let ring = self.ring_of(b.planet)
+    let ts = match ring { Some(r) => r.tile_size, None => self.tile_size }
     let far = b.form.reach()
-    let (ux, uy) = self.map_at(b.x, b.y)
+    let (ux, uy) = self.map_at(b.x, b.y, b.planet)
     // How many of the map's pixels across a pixel of the world is where the body is.
-    let across = match self.ring {
+    let across = match ring {
       Some(r) => r.surface() / (r.radius_at(uy) - far).max(ts),
       None => 1.0,
     }
@@ -857,19 +902,19 @@ impl Space {
       if s.width <= 0.0 || s.height <= 0.0 { continue }
       let dy = (uy - (s.y + s.height / 2.0)).abs()
       let middle = s.x + s.width / 2.0
-      let dx = match self.ring {
+      let dx = match ring {
         Some(r) => r.toward(middle, ux).abs(),
         None => (ux - middle).abs()
       }
       if dy > far + s.height / 2.0 || dx > far * across + s.width / 2.0 { continue }
-      let pieces = match self.ring { Some(_) => (s.width / ts).ceil().max(1), None => 1 }
+      let pieces = match ring { Some(_) => (s.width / ts).ceil().max(1), None => 1 }
       let piece = s.width / f32(pieces)
       for k in 0..<pieces {
         let x0 = s.x + f32(k) * piece
         // The joins between its pieces are inside it.
         let open: [4]bool = #[true, k == pieces - 1, true, k == 0]
         let m = collide(
-          self.tile_placed(x0, s.y, x0 + piece, s.y + s.height, open),
+          tile_placed(ring, x0, s.y, x0 + piece, s.y + s.height, open),
           body_shape
         )
         for p in 0..<m.count { self.contacts.push(touching(-1, i, m, p)) }
@@ -1430,4 +1475,39 @@ let pin_impulse = pure (
   let px = -(k22 * ex - k12 * ey) / determinant
   let py = -(k11 * ey - k12 * ex) / determinant
   (px, py)
+}
+
+/// A tile's box from (`x0`, `y0`) to (`x1`, `y1`) of the map in the world: bent round
+/// `ring`, or where it is.
+let tile_placed = pure (
+  ring: Maybe<Ring>,
+  x0: f32,
+  y0: f32,
+  x1: f32,
+  y1: f32,
+  open: [4]bool
+) -> Placed => {
+  var xs: [4]f32 = #[x0, x1, x1, x0]
+  var ys: [4]f32 = #[y0, y0, y1, y1]
+  if let Some(r) = ring {
+    // Never past the core.
+    let deepest = r.radius - 0.5
+    for k in 0..<4 {
+      let (wx, wy) = r.world_at(xs[k], ys[k].min(deepest))
+      xs[k] = wx
+      ys[k] = wy
+    }
+  }
+  var p = Placed {
+    radius: 0.0,
+    corners: 4,
+    x: (xs[0] + xs[2]) / 2.0,
+    y: (ys[0] + ys[2]) / 2.0,
+    xs: #[xs[0], xs[1], xs[2], xs[3], 0.0, 0.0, 0.0, 0.0],
+    ys: #[ys[0], ys[1], ys[2], ys[3], 0.0, 0.0, 0.0, 0.0],
+    nxs: #[0.0; 8],
+    nys: #[0.0; 8],
+    open: #[open[0], open[1], open[2], open[3], false, false, false, false],
+  }
+  with_normals(p)
 }

@@ -82,6 +82,42 @@ before and after, so the object cache still hits and the program is the same.
   30.5 s to 17.3 s; besides Vega's parts, the whole IR of Termina, Sheliak, lui, lyrafmt and
   nine examples (Genesis and SMS among them) byte-identical before and after.
 
+### 12/01/26 — A lander's rule: too hard, and it blows up
+
+`Engine.crashes`: a touch too fast or tilted wrecks the craft (`crashed`, still where it struck)
+rather than bouncing it; `Craft.safe_on` is the same judgement beforehand, for a readout. Vega's
+planet blows its rocket up (the `boom` entity's burst), rebuilds it where it last took off, and
+shows green or red in its window low over a planet. **A planned flight must be the game's own
+arithmetic**: the first autopilot replayed the physics in Python's doubles, the game runs `f32`,
+and 400 updates of on-off thrust apart its landing came a dozen updates after the script's last
+burn — a fall the bouncing engine forgave and the crashing one did not. The autopilot is now Lyra
+(`examples/planet/autopilot.lyra`), flying the game's rocket through `std.game.flight` and the
+game's own module (`rocket.ENGINE`), so the script lands to the update.
+
+### 12/01/26 — Flight between planets, with no loading
+
+Step 4 of Vega's round worlds: a rocket boarded on one planet, flown across the stars and landed
+on a moon in the same scene.
+
+- **Several planets are one world**, not scenes: each a round map bent round its own middle in
+  its own plane. Everything that assumed one ring now asks where a thing is measured: an entity's
+  `grounding`, a body's `planet`, the camera's `ring` only for what it follows. Entities on the
+  far planet are drawn there, bodies there land on its map, and nothing is loaded crossing over.
+- **A step in parts** (`begin_step`, `touch_planet`, `end_step`): a planet's map is a fixed
+  array of its own size, so a world of several cannot be one list of maps; each planet's bodies
+  touch its map, and one solve settles them all.
+- **Only the nearest planet pulls, and its up is the camera's**: on the ground the camera's turn
+  is the ground's, and in the sky it eases towards the nearest planet's up at the craft — the
+  same angle at the moment of leaving or touching, so neither turns the screen.
+- **Landing is the game's map's to say** (`Craft.touch` given a test of the planet's map) —
+  Vega's `Level.hits` for each planet's level — so a craft lands on tiles, not a circle.
+- **A check needs a pad that changes** (`--script`): boarding, thrusting, turning and landing
+  were planned by an autopilot replaying the craft's physics, its buttons the script Vega's
+  check plays (`MOON_FLIGHT`). Its first landing showed the scene's `land_on` called before the
+  scene's bodies were added: the player's body was not there to move.
+- **A check that builds a changed copy must build it apart**: the seesaw's copy, built beside
+  the example, rewrote the example's `assets.lyra`, stale for the next run.
+
 ### 11/30/26 — Fixed bodies and pins: a seesaw
 
 `Body.fixed` and `Space.pins`. **One predicate for "a step moves it"** (`Body.moves`: not

@@ -53,6 +53,7 @@ module std.game.entity
 import std.game.collision.{ Shape, Collider, TILE }
 import std.game.bodies
 import std.game.bodies.{ Body, Form }
+import std.game.ring.{ Grounding, OnCameraPlanet }
 import std.game.sprites
 
 /// An animation of a sprite: where its steps are in the game's step table, how many, how
@@ -132,6 +133,10 @@ pub struct Entity {
   /// Turned clockwise about its middle, in degrees: its picture only, as its colliders keep
   /// their shapes.
   angle: f32 = 0.0,
+  /// Where its place is measured (`std.game.ring`'s `Grounding`): on the camera's planet,
+  /// in the world's own pixels, or on a planet of its own — in a world of several, one on the
+  /// far planet is drawn there.
+  grounding: Grounding = OnCameraPlanet,
   /// Drawn this many times its size about its middle, and its colliders with it.
   scale: f32 = 1.0,
   /// How big its colliders are against a map: `scale`'s once growing would not put one into
@@ -1116,6 +1121,24 @@ impl Entity {
     self.fx = x - s.x - s.width / 2.0
     self.fy = y - s.y - s.height / 2.0
     self.angle = degrees
+  }
+
+  /// Put with its middle at (`x`, `y`), turned `angle` degrees, its place measured as
+  /// `grounding` says — in the world, flying, or on a planet: where a craft of
+  /// `std.game.flight` is shown. It slides there from where it was, as a move does.
+  pub let put_middle = (
+    self: mut,
+    x: f32,
+    y: f32,
+    angle: f32,
+    grounding: Grounding
+  ) -> void => {
+    self.was_x = self.fx
+    self.was_y = self.fy
+    self.fx = x - self.kind.width / 2.0
+    self.fy = y - self.kind.height / 2.0
+    self.angle = angle
+    self.grounding = grounding
   }
 
   /// Backed off a pile its driven body walked into and could not move — its body's `pressed`

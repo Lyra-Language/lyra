@@ -170,14 +170,17 @@ impl Entity {
     self.follow_path(points, waits)
   }
 
-  /// `view` as this entity scrolls with it: moved at its own speed when it has one
-  /// (`parallax_x`, `parallax_y`), else as it is.
-  pub let view_of = pure (self: ref, view: Camera) -> Camera =>
+  /// `view` as this entity is shown by it: on the planet, or in the world, its place is
+  /// measured in (`grounding`), and moved at its own speed when it has one (`parallax_x`,
+  /// `parallax_y`).
+  pub let view_of = pure (self: ref, view: Camera) -> Camera => {
+    let grounded = view.grounded(self.grounding)
     if self.parallax_x < 1.0 || self.parallax_x > 1.0 || self.parallax_y < 1.0 || self.parallax_y > 1.0 {
-      view.parallaxed(self.parallax_x, self.parallax_y)
+      grounded.parallaxed(self.parallax_x, self.parallax_y)
     } else {
-      view
+      grounded
     }
+  }
 }
 
 /// Every one of the pool in play drawn where `view` shows it ([Entity.draw_with]).

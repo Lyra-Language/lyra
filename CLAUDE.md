@@ -925,7 +925,20 @@ of Markdown.
   **A body may be `fixed`** (never moved, of endless mass, met and landed on: `moves()` is the
   one test, not driven and not fixed) and **pinned** (`Space.pin`, `pin_middle`: a point of one
   body held to a point of another or of the world, each turning about it, solved with the
-  touches and closed after the move; pinned bodies do not meet) — a seesaw
+  touches and closed after the move; pinned bodies do not meet) — a seesaw. **Several planets in
+  one world**: a `Space`'s `planets`, each body on one (`Body.planet`, `add_at`'s `planet`), its
+  ring for its pull and map, and a step in parts (`begin_step`, `touch_planet[_with]` a planet's
+  map, `end_step`); an entity's `grounding` (`std.game.ring`'s `Grounding`: the camera's
+  planet, `InWorld`, `OnPlanet(ring)`) says where its place is measured, so one on the far planet
+  is drawn there (`Camera.grounded`, `art`'s `view_of`); **`std.game.flight`**: a `Craft` in
+  the world pulled by the nearest planet only, thrust and turned, landing on a planet it touches
+  gently and upright (`touch`, the game's map test) and standing in its unrolled map — or, the
+  engine's `crashes` set (a lunar lander's rule), wrecked there, `crashed`, still until
+  `land_at` puts it back; `safe_on` says beforehand which a touch would be — and the way
+  up there (`up_angle`, `ring.up_angle_at`) a camera keeps — `Camera.follow_in_world`,
+  `ease_angle`, `ease_zoom` — the same up on the ground and in the sky, so taking off and
+  landing turn nothing (`TestRun_GameCraftsFlyBetweenPlanets`). **`--script UPDATE:BUTTONS;…`**
+  plays pad 1 update by update under `--frames` (`follow_script`), what a check flies a game by
   (`TestRun_GameBodiesFallTumbleAndRest`, `examples/game/planet.lyra`);
   **on a phone** the screen is the whole display in real pixels, landscape, with an on-screen
   pad (`pad.touch_layout`, drawn in real pixels beside the game, `--touch` scripting it), a

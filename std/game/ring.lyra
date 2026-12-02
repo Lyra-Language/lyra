@@ -39,6 +39,20 @@ pub struct Ring {
   tile_size: f32 = 8.0,
 }
 
+/// Where a thing's place is measured — a game of several planets, or of flight between
+/// them: on whatever planet the camera is on (`OnCameraPlanet`, a game of one), in the world's
+/// own pixels (`InWorld`, flying), or in planet `OnPlanet(ring)`'s unrolled map, whichever the
+/// camera is on.
+pub data Grounding = OnCameraPlanet | InWorld | OnPlanet(Ring)
+
+/// How far world point (`x`, `y`) is round from straight up about `ring`'s middle, in degrees
+/// clockwise: the way up there, which a camera turned by minus it shows up the screen — the
+/// same as [Ring.angle_at] where the planet's map reaches.
+pub let up_angle_at = pure (ring: Ring, x: f32, y: f32) -> f32 => {
+  let a = (x - ring.x).atan2(-(y - ring.y))
+  a / TURN_RADIANS * TURN_DEGREES
+}
+
 /// A whole turn, in degrees and in radians.
 pub const TURN_DEGREES: f32 = 360.0
 pub const TURN_RADIANS: f32 = 6.2831853
