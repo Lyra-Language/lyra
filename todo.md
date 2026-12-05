@@ -607,6 +607,8 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 
 ## Standard library and bindings
 
+- **[IDEA 12/04] HTTP requests** — `std` has no networking. A `std.http` (a curl binding, or
+  sockets with TLS) for a game asking an LLM what an NPC says: Vega § RPG world builder, step 6.
 - **[DONE 11/30] TinyVG in `std.tinyvg`** — binary and `.tvgt` read into a value and drawn into
   RGBA by its own rasteriser, matching the site's reference PNGs inside edges; a viewer in
   `examples/ui/tinyvg.lyra` (COMPLETED.md 11/30). Open: the
