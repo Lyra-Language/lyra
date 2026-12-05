@@ -1,5 +1,6 @@
 module ui.gpu
-//! `ui.backend`'s `Renderer` on the GPU (SDL3's GPU API, Metal on macOS, `bindings.gpu`), and
+//! `ui.backend`'s `Renderer` on the GPU (SDL3's GPU API: Metal on macOS, Vulkan elsewhere;
+//! `bindings.gpu`), and
 //! [open], which a program opens its window with: the GPU renderer where there is one, SDL's
 //! 2D renderer (`ui.sdl3`) where there is not — or where `LYRA_UI_RENDERER=sdl` asks for it —
 //! behind one type, [AnyRenderer], so the program does not care which.

@@ -180,8 +180,9 @@ else
 fi
 
 # **The C half of `bindings.gpu`**, into `build/lib/liblyra-gpu.a`: `ui.gpu`'s renderer over
-# SDL3's GPU API, Metal shaders compiled at run time (`bindings/gpu/build.sh`). Every `ui`
-# program links it; elsewhere it is a stub, and `ui.gpu` draws with SDL's 2D renderer.
+# SDL3's GPU API, its shaders tools/shaders.sh's committed SPIR-V and MSL
+# (`bindings/gpu/build.sh`). Every `ui` program links it; without SDL3 it is a stub, and
+# `ui.gpu` draws with SDL's 2D renderer, as it does on a machine with no Vulkan or Metal.
 gpu_note='lib/liblyra-gpu.a'
 if gpu_err=$("$ROOT/bindings/gpu/build.sh" "$OUT" 2>&1); then
   :

@@ -9,6 +9,45 @@ Newest first.
 
 ## Dated log
 
+### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
+
+The renderer's four shaders were Metal source SDL compiled at start-up, so it was macOS's
+alone. They are now Vulkan GLSL (`bindings/gpu/shaders/`), which `tools/shaders.sh` compiles to
+SPIR-V and MSL in a committed header, `shaders.h`; the device takes whichever its driver does.
+Step 1 of Vega's 3D plan (`vega/todo.md` § 3D), whose shaders will go the same way.
+
+- **SDL_shadercross, without DXC.** shadercross is SDL's own translator, and the one that
+  knows SDL_GPU's binding rules for each backend: a SPIR-V shader's resources by set, Metal's
+  by index, uniforms before storage buffers. Hand-driven SPIRV-Cross would need those rules
+  restated. But shadercross's HLSL input goes through DXC, which has prebuilt releases for
+  Linux and Windows and none for macOS, and builds from source for most of an hour. So the
+  source is GLSL, glslang makes SPIR-V, and shadercross starts from SPIR-V, built without DXC:
+  glslang, SPIRV-Cross and shadercross build in about 30 s.
+- **Compiled ahead, committed.** As with tree-sitter's `parser.c`, building lyra needs no
+  shader toolchain; only changing a shader does. The header records a hash of its sources,
+  which `TestShaders_HeaderIsCurrent` recomputes with no toolchain, and regenerating is
+  byte-for-byte reproducible (`--check`).
+- **Fetched as archives.** `fetch` downloads GitHub's archive of each pinned commit, through the
+  GitHub CLI where only its API is reachable, and checks that the archive's top folder names
+  the commit.
+- **The instance is read in place.** In the fragment shader `N` is `ins[i_in]`, never a copy:
+  the instance is 320 bytes, and a local `Instance n = ins[i]` would read all of it for every
+  pixel. The MSL keeps the Metal original's `const device` reads.
+- **macOS offers only MSL.** SDL tries Vulkan before Metal, so a Mac with the Vulkan SDK would
+  otherwise draw through MoltenVK. `SDL_GPU_DRIVER=vulkan` still asks for it.
+- **Verified on macOS:** a frame using every path of both shaders came out byte-identical
+  (800 × 600 PNG) through the old Metal source and the generated MSL. A stub archive in the
+  same scratch root confirmed which archive was linked. The four `TestRun_UiGpu*` tests pass,
+  three of them no longer skipped off macOS.
+- **Verified on Linux** (Ubuntu 26.04 in Docker, LINUX.md's packages plus `xvfb`; Mesa's
+  llvmpipe Vulkan under Xvfb, `SDL_VIDEO_X11_SCALING_FACTOR=2` to match the Mac's density):
+  SDL chose its Vulkan driver, and the same frame came out within 3 of 255 on any channel of
+  the Metal one, 84% of its pixels exact. That is rounding between a CPU rasterizer and Apple's
+  GPU; a flipped axis or a wrong binding would differ by far more. `TestRun_UiGpuReadback`,
+  `…EmptyClip` and `…SecondWindow` pass there. With no display the tests skip, as on CI. With
+  no Vulkan driver (`VK_DRIVER_FILES` pointing at nothing) `ui.gpu` falls back to SDL's 2D
+  renderer.
+
 ### 11/30/26 — TinyVG read and drawn: `std.tinyvg`
 
 `parse_tinyvg` reads a `.tvg` file into its header, colour table and commands, and

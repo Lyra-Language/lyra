@@ -710,16 +710,30 @@ the actions it asks for back with the window each came from. `ui.sdl3` is its on
 
 ## `bindings/gpu/`
 
-`ui.gpu`'s renderer over SDL3's GPU API, in C (`gpu.c`) with its Metal shaders as source that
-SDL compiles at start-up — no shader toolchain at build time. Lyra hands it a frame as
+`ui.gpu`'s renderer over SDL3's GPU API, in C (`gpu.c`). Lyra hands it a frame as
 instances (`FLOATS_PER_INSTANCE`, 80 floats: quad, shape, radii, colours, kind, uv, the clip,
 gradient stops) in one storage buffer, and commands (`DRAW` a run from a texture, `PUSH_LAYER`,
 `POP_LAYER`, `BACKDROP`); `frame` draws them into a scene texture and blits it to the window.
 
+- **Its shaders are `shaders/`, Vulkan GLSL, one source for every GPU**, compiled by
+  `tools/shaders.sh` into `shaders.h` — SPIR-V for Vulkan and Metal Shading Language, and what
+  each binds — which is committed, as tree-sitter's `parser.c` is: building lyra needs no
+  shader toolchain, changing a shader does. The script builds its pinned toolchain into
+  `build/deps/shaders/` (glslang; SPIRV-Cross; SDL_shadercross without DXC, for SDL_GPU's
+  binding rules), about 30 s once. **A shader binds as SDL_GPU says for SPIR-V**: a vertex
+  shader's samplers, storage textures and storage buffers in set 0 and its uniforms in set 1,
+  a fragment shader's in sets 2 and 3, in that order; shadercross maps them to Metal's
+  indices. `TestShaders_HeaderIsCurrent` fails on a source changed without the script, with no
+  toolchain; `tools/shaders.sh --check` compares the bytes. The same frame on Metal and on
+  Mesa's Vulkan agrees within 3 of 255 a channel (COMPLETED.md 12/04). Windows (D3D12, DXIL or
+  DXBC) is not compiled for yet.
+- **macOS offers SDL only MSL** (`offered_formats`): SDL tries Vulkan before Metal, so a Mac
+  with the Vulkan SDK would otherwise draw through MoltenVK; `SDL_GPU_DRIVER=vulkan` asks for
+  it. Elsewhere SPIR-V.
 - **Built by `bindings/gpu/build.sh`**, which `./build.sh` runs, into `build/lib/liblyra-gpu.a`
-  on macOS with SDL3; elsewhere `gpu_stub.c`, whose `create` answers `None`, so `ui.gpu`
-  falls back to SDL's 2D renderer. Linux (Vulkan, SPIR-V) and Windows wait for a shader
-  toolchain (todo.md).
+  wherever SDL3 is (`window.m` on macOS, `window_other.c`'s do-nothing answers elsewhere);
+  without SDL3 `gpu_stub.c`, whose `create` answers `None`, so `ui.gpu` falls back to SDL's 2D
+  renderer — as it does at run time on a machine with no Vulkan or Metal driver.
 - **The window must not have an SDL_Renderer**: SDL_GPU claims it, which is why `ui.gpu`
   opens its own.
 - **One device, any number of windows**: `claim(g, window)` gives another window a swapchain

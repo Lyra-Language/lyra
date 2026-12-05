@@ -3622,7 +3622,7 @@ hover #/0/1/0:
 func TestRun_UiGpuSeeThrough(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "darwin" {
-		t.Skip("ui.gpu's shaders are Metal's")
+		t.Skip("a see-through window and its pinned Metal layers are macOS's (window.m)")
 	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
@@ -3690,16 +3690,13 @@ let main = () -> u8 => {
 	}
 }
 
-// ui.gpu's clips read back from the GPU (macOS with a GPU; skipped elsewhere): a fill inside
+// ui.gpu's clips read back from the GPU (skipped where there is none: no Vulkan or Metal, no display): a fill inside
 // two clips that do not overlap draws nothing — their intersection is empty, and an empty clip
 // once read as none, so a scroller's content scrolled wholly out of view drew over whatever lay
 // there (Vega's frame strip over its side panel) — while a fill in two that overlap is cut to
 // where they do.
 func TestRun_UiGpuEmptyClip(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("ui.gpu's shaders are Metal's")
-	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -3765,16 +3762,13 @@ let main = () -> u8 => {
 	}
 }
 
-// ui.gpu's frame read back from the GPU (macOS with a GPU; skipped elsewhere): a card's shadow
+// ui.gpu's frame read back from the GPU (skipped where there is none: no Vulkan or Metal, no display): a card's shadow
 // fades smoothly below it — darker nearer, half its strength at the shadow's edge, gone three
 // deviations out; a three-stop gradient is each stop's colour at its place; and a black box
 // in a layer blurred by 8 is grey at its edge, symmetric either side, black within, white
 // clear of it.
 func TestRun_UiGpuReadback(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("ui.gpu's shaders are Metal's")
-	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -9523,15 +9517,12 @@ func TestRun_UiWindowsExample(t *testing.T) {
 	}
 }
 
-// A second window drawn by the one renderer `ui.gpu.open` makes (macOS; skipped elsewhere) —
+// A second window drawn by the one renderer `ui.gpu.open` makes (skipped without a GPU) —
 // the GPU's, a swapchain of its own on the device, and SDL's 2D renderer (`LYRA_UI_RENDERER=sdl`),
 // a renderer of its own with a copy of each texture: opened at its size in logical units, drawn
 // in without disturbing the first window's frames, and let go and closed, the first drawn on.
 func TestRun_UiGpuSecondWindow(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("ui.gpu's shaders are Metal's")
-	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu

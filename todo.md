@@ -894,9 +894,9 @@ The design is the *Lyra GUI — Design* document; `ui/README.md` maps what is bu
   a thumb's hover now reaches the layout cache's key. COMPLETED.md 11/17.
 - **[DONE 11/17] An idle `ui` window ignores SIGTERM**: `bindings.wake` puts a handler in front
   of SDL's for SIGINT and SIGTERM that also wakes the wait, so SDL's quit arrives. COMPLETED.md 11/17.
-- **[OPEN] `ui.gpu` on Linux and Windows.** The shaders are MSL compiled by SDL at run time;
-  Vulkan needs SPIR-V and D3D12 DXIL, which want a shader toolchain (SDL_shadercross, or glslc)
-  pinned and checked at build time. Until then both fall back to SDL's 2D renderer.
+- **[OPEN] `ui.gpu` on Windows.** macOS (Metal) and Linux (Vulkan) draw from one GLSL source
+  (COMPLETED.md 12/04); D3D12 wants DXIL or DXBC from the same SPIR-V (shadercross's HLSL
+  output, then DXC or vkd3d), once Lyra builds for Windows at all.
 - **[OPEN] Effects not built**: `text-shadow`, `opacity` as a group (an offscreen layer — today
   it multiplies into each colour), other `filter` functions, conic gradients, a gradient's
   `to corner` by the box's diagonal (taken as 45°), more than eight stops on the GPU

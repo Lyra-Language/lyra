@@ -3,8 +3,9 @@ module bindings.gpu
 //! `ui.gpu`'s C half (`gpu.c`): a renderer over SDL3's GPU API that draws a frame of
 //! instances — 80 floats each, [FLOATS_PER_INSTANCE] — and the commands that draw runs of
 //! them, blur layers and backdrops. Built by `bindings/gpu/build.sh` (which `./build.sh`
-//! runs) on macOS, its Metal shaders compiled by SDL at start-up; elsewhere a stub whose
-//! [create] answers `None`.
+//! runs) wherever SDL3 is, its shaders SPIR-V for Vulkan and MSL for Metal
+//! (`tools/shaders.sh`); without SDL3 a stub, and where the device has neither driver
+//! [create] answers `None` too.
 
 import std.ffi
 import bindings.sdl3.{ Window }

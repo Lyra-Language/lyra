@@ -3,9 +3,10 @@
 // below, and `ui.gpu`'s `instance`) — and a list of commands that draw runs of them and push
 // and pop layers; this file owns the device, the pipelines, the textures and the passes.
 //
-// The shaders are Metal Shading Language, compiled by SDL at start-up (no toolchain at build
-// time), so the renderer is macOS's; elsewhere `lyra_gpu_create` answers NULL and `ui.gpu`
-// falls back to SDL's 2D renderer. Each fragment computes what it covers from the shape's
+// The shaders are `shaders/`'s GLSL, compiled by tools/shaders.sh into shaders.h as SPIR-V
+// (Vulkan) and Metal Shading Language; the device takes whichever its driver does. Where there
+// is neither, `lyra_gpu_create` answers NULL and `ui.gpu` falls back to SDL's 2D renderer.
+// Each fragment computes what it covers from the shape's
 // signed distance (per-corner radii, a one-pixel soft edge), so a rounded corner, a border,
 // a clip and a shadow are exact at any scale; a shadow is the analytic Gaussian of a rounded
 // box (Evan Wallace's erf method). A frame is drawn into a scene texture and blitted to the
@@ -23,121 +24,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "shaders.h"
+
 enum { FLOATS_PER_INSTANCE = 80 };
 enum { CMD_DRAW = 1, CMD_PUSH_LAYER = 2, CMD_POP_LAYER = 3, CMD_BACKDROP = 4 };
 enum { CMD_WORDS = 6 };
 enum { MAX_LAYERS = 16 };
 
-static const char *SHADERS =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "struct Instance { float4 quad, shape, radii, color, color2, params, uv, extra, clip, clip_radii, at0, at1, stops[8]; };\n"
-    "struct Frame { float2 size; float first; float pad; };\n"
-    "struct Out { float4 pos [[position]]; float2 p; uint i [[flat]]; };\n"
-    "vertex Out quad_vs(uint v [[vertex_id]], uint inst [[instance_id]], constant Frame &f [[buffer(0)]],\n"
-    "                   const device Instance *ins [[buffer(1)]]) {\n"
-    "  uint i = uint(f.first) + inst;\n"
-    "  float4 q = ins[i].quad;\n"
-    "  float2 corner = float2((v == 1 || v == 2 || v == 4) ? 1.0 : 0.0, (v == 2 || v == 4 || v == 5) ? 1.0 : 0.0);\n"
-    "  float2 p = q.xy + corner * q.zw;\n"
-    "  Out o; o.pos = float4(p.x / f.size.x * 2.0 - 1.0, 1.0 - p.y / f.size.y * 2.0, 0.0, 1.0); o.p = p; o.i = i; return o;\n"
-    "}\n"
-    // Signed distance to a rounded box: `r` is (top-left, top-right, bottom-right, bottom-left).
-    "float sd_box(float2 p, float4 box, float4 r) {\n"
-    "  float2 h = box.zw * 0.5; float2 c = box.xy + h; float2 d = p - c;\n"
-    "  float rad = d.x > 0.0 ? (d.y > 0.0 ? r.z : r.y) : (d.y > 0.0 ? r.w : r.x);\n"
-    "  rad = min(rad, min(h.x, h.y));\n"
-    "  float2 q = abs(d) - h + rad;\n"
-    "  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;\n"
-    "}\n"
-    "float cover(float2 p, float4 box, float4 r) { return clamp(0.5 - sd_box(p, box, r), 0.0, 1.0); }\n"
-    "float2 erf2(float2 x) { float2 s = sign(x), a = abs(x); x = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a; x *= x; return s - s / (x * x); }\n"
-    "float gauss(float x, float s) { return exp(-(x * x) / (2.0 * s * s)) / (2.5066283 * s); }\n"
-    "float shadow_x(float x, float y, float s, float corner, float2 h) {\n"
-    "  float delta = min(h.y - corner - abs(y), 0.0);\n"
-    "  float curved = h.x - corner + sqrt(max(0.0, corner * corner - delta * delta));\n"
-    "  float2 integral = 0.5 + 0.5 * erf2((x + float2(-curved, curved)) * (0.70710678 / s));\n"
-    "  return integral.y - integral.x;\n"
-    "}\n"
-    // How much of a rounded box blurred by a Gaussian of deviation `s` covers `p`.
-    "float shadow(float2 p, float4 box, float4 r, float s) {\n"
-    "  if (s < 0.01) return cover(p, box, r);\n"
-    "  float2 h = box.zw * 0.5; float2 d = p - (box.xy + h);\n"
-    "  float corner = d.x > 0.0 ? (d.y > 0.0 ? r.z : r.y) : (d.y > 0.0 ? r.w : r.x);\n"
-    "  corner = min(corner, min(h.x, h.y));\n"
-    "  float lo = d.y - h.y, hi = d.y + h.y;\n"
-    "  float start = clamp(-3.0 * s, lo, hi), end = clamp(3.0 * s, lo, hi);\n"
-    "  float step = (end - start) / 4.0; float y = start + step * 0.5; float v = 0.0;\n"
-    "  for (int k = 0; k < 4; k++) { v += shadow_x(d.x, d.y - y, s, corner, h) * gauss(y, s) * step; y += step; }\n"
-    "  return v;\n"
-    "}\n"
-    "float4 gradient(const device Instance &n, float2 p) {\n"
-    "  float4 box = n.shape; float2 c = box.xy + box.zw * 0.5; float t;\n"
-    "  if (n.extra.x < 0.5) {\n"
-    "    float a = n.extra.y; float2 dir = float2(sin(a), -cos(a));\n"
-    "    float len = abs(box.z * dir.x) + abs(box.w * dir.y);\n"
-    "    t = len <= 0.0 ? 0.0 : dot(p - c, dir) / len + 0.5;\n"
-    "  } else {\n"
-    "    float2 h = max(box.zw * 0.5, float2(0.0001)); float2 u = p - c;\n"
-    "    t = n.extra.y > 0.5 ? length(u) / length(h) : length(u / (h * 1.4142135));\n"
-    "  }\n"
-    "  int count = int(n.extra.z);\n"
-    "  float at[8] = { n.at0.x, n.at0.y, n.at0.z, n.at0.w, n.at1.x, n.at1.y, n.at1.z, n.at1.w };\n"
-    "  if (t <= at[0]) return n.stops[0];\n"
-    "  for (int k = 1; k < count; k++) {\n"
-    "    if (t <= at[k]) {\n"
-    "      float span = at[k] - at[k - 1]; float f = span <= 0.0 ? 1.0 : (t - at[k - 1]) / span;\n"
-    "      float4 a0 = float4(n.stops[k - 1].rgb * n.stops[k - 1].a, n.stops[k - 1].a);\n"
-    "      float4 a1 = float4(n.stops[k].rgb * n.stops[k].a, n.stops[k].a);\n"
-    "      float4 m = mix(a0, a1, f); return m.a > 0.0 ? float4(m.rgb / m.a, m.a) : float4(0.0);\n"
-    "    }\n"
-    "  }\n"
-    "  return n.stops[count - 1];\n"
-    "}\n"
-    "fragment float4 quad_fs(Out in [[stage_in]], const device Instance *ins [[buffer(0)]],\n"
-    "                        texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {\n"
-    "  const device Instance &n = ins[in.i];\n"
-    "  float2 p = in.p; int kind = int(n.params.x); float4 c; float a;\n"
-    "  float clip = n.clip.z > 0.0 ? cover(p, n.clip, n.clip_radii) : 1.0;\n"
-    "  if (kind == 0) { c = n.color; a = cover(p, n.shape, n.radii); }\n"
-    "  else if (kind == 1) {\n"
-    "    float2 f = (p - n.quad.xy) / n.quad.zw; float2 uv = mix(n.uv.xy, n.uv.zw, f);\n"
-    "    float4 t = tex.sample(smp, uv); c = t * n.color; a = 1.0;\n"
-    "  } else if (kind == 2) {\n"
-    "    float w = n.params.y; float4 inner = float4(n.shape.xy + w, n.shape.zw - 2.0 * w);\n"
-    "    c = n.color; a = cover(p, n.shape, n.radii) - (inner.z > 0.0 && inner.w > 0.0 ? cover(p, inner, max(n.radii - w, 0.0)) : 0.0);\n"
-    "  } else if (kind == 3) {\n"
-    "    c = n.color; a = shadow(p, n.shape, n.radii, n.params.z) * (1.0 - cover(p, n.uv, n.extra));\n"
-    "  } else if (kind == 4) {\n"
-    "    c = n.color; a = cover(p, n.uv, n.extra) * (1.0 - shadow(p, n.shape, n.radii, n.params.z));\n"
-    "  } else if (kind == 5) { c = gradient(n, p); a = cover(p, n.shape, n.radii); }\n"
-    "  else if (kind == 6) {\n"
-    "    float2 f = (p - n.quad.xy) / n.quad.zw; float2 uv = mix(n.uv.xy, n.uv.zw, f);\n"
-    "    float4 t = tex.sample(smp, uv); return t * clip;\n"
-    "  } else {\n"
-    "    float2 uv = p / n.extra.zw; float4 t = tex.sample(smp, uv);\n"
-    "    return t * (cover(p, n.shape, n.radii) * clip);\n"
-    "  }\n"
-    "  a *= c.a * clip; return float4(c.rgb * a, a);\n"
-    "}\n"
-    "struct Blur { float2 dir; float sigma; float pad; };\n"
-    "struct FullOut { float4 pos [[position]]; float2 uv; };\n"
-    "vertex FullOut full_vs(uint v [[vertex_id]]) {\n"
-    "  float2 c = float2((v == 1 || v == 2 || v == 4) ? 1.0 : 0.0, (v == 2 || v == 4 || v == 5) ? 1.0 : 0.0);\n"
-    "  FullOut o; o.pos = float4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0); o.uv = c; return o;\n"
-    "}\n"
-    // One direction of a Gaussian, deviation `sigma` texels, taps a texel apart.
-    "fragment float4 blur_fs(FullOut in [[stage_in]], constant Blur &b [[buffer(0)]],\n"
-    "                        texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {\n"
-    "  float2 texel = 1.0 / float2(tex.get_width(), tex.get_height());\n"
-    "  if (b.sigma < 0.01) return tex.sample(smp, in.uv);\n"
-    "  int r = min(int(ceil(3.0 * b.sigma)), 48); float4 sum = float4(0.0); float total = 0.0;\n"
-    "  for (int k = -r; k <= r; k++) {\n"
-    "    float w = exp(-float(k * k) / (2.0 * b.sigma * b.sigma));\n"
-    "    sum += tex.sample(smp, in.uv + b.dir * texel * float(k)) * w; total += w;\n"
-    "  }\n"
-    "  return sum / total;\n"
-    "}\n";
 
 struct Texture {
     SDL_GPUTexture *texture;
@@ -196,17 +89,20 @@ static SDL_GPUTexture *make_target(LyraGpu *g, int w, int h) {
     return SDL_CreateGPUTexture(g->device, &info);
 }
 
-static SDL_GPUShader *shader(LyraGpu *g, const char *entry, SDL_GPUShaderStage stage, Uint32 samplers,
-                             Uint32 storage, Uint32 uniforms) {
+// `s` in the form the device takes — SPIR-V where it can, else MSL — binding what shaders.h
+// says it does.
+static SDL_GPUShader *shader(LyraGpu *g, const struct LyraShader *s, SDL_GPUShaderStage stage) {
+    bool spirv = (SDL_GetGPUShaderFormats(g->device) & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
     SDL_GPUShaderCreateInfo info = {
-        .code_size = strlen(SHADERS),
-        .code = (const Uint8 *)SHADERS,
-        .entrypoint = entry,
-        .format = SDL_GPU_SHADERFORMAT_MSL,
+        .code_size = spirv ? s->spirv_size : strlen(s->msl),
+        .code = spirv ? s->spirv : (const Uint8 *)s->msl,
+        .entrypoint = spirv ? "main" : s->msl_entry,
+        .format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_MSL,
         .stage = stage,
-        .num_samplers = samplers,
-        .num_storage_buffers = storage,
-        .num_uniform_buffers = uniforms,
+        .num_samplers = s->samplers,
+        .num_storage_textures = s->storage_textures,
+        .num_storage_buffers = s->storage_buffers,
+        .num_uniform_buffers = s->uniform_buffers,
     };
     return SDL_CreateGPUShader(g->device, &info);
 }
@@ -277,12 +173,26 @@ static uint8_t *rgba_of(const uint32_t *argb, int64_t count) {
     return out;
 }
 
-// window.m's: the window's Metal layers keep a frame at their top-left while a resize waits.
+// window.m's: the window's Metal layers keep a frame at their top-left while a resize waits
+// (window_other.c's does nothing).
 void lyra_gpu_pin_contents(SDL_Window *window);
+
+// The shader formats offered to SDL, which picks its first driver taking one: on macOS MSL
+// alone — SDL tries Vulkan before Metal, and a Mac with the Vulkan SDK would be drawn through
+// MoltenVK — unless SDL_GPU_DRIVER asks for Vulkan; elsewhere SPIR-V.
+static SDL_GPUShaderFormat offered_formats(void) {
+#ifdef __APPLE__
+    const char *driver = getenv("SDL_GPU_DRIVER");
+    if (driver && strcmp(driver, "vulkan") == 0) return SDL_GPU_SHADERFORMAT_SPIRV;
+    return SDL_GPU_SHADERFORMAT_MSL;
+#else
+    return SDL_GPU_SHADERFORMAT_SPIRV;
+#endif
+}
 
 LyraGpu *lyra_gpu_create(SDL_Window *window) {
     if (getenv("LYRA_UI_RENDERER") && strcmp(getenv("LYRA_UI_RENDERER"), "sdl") == 0) return NULL;
-    SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, false, NULL);
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(offered_formats(), false, NULL);
     if (!device) return NULL;
     if (!SDL_ClaimWindowForGPUDevice(device, window)) {
         SDL_DestroyGPUDevice(device);
@@ -305,10 +215,10 @@ LyraGpu *lyra_gpu_create(SDL_Window *window) {
     }
     SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode);
     g->mode = mode;
-    SDL_GPUShader *qv = shader(g, "quad_vs", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1, 1);
-    SDL_GPUShader *qf = shader(g, "quad_fs", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1, 0);
-    SDL_GPUShader *bv = shader(g, "full_vs", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0);
-    SDL_GPUShader *bf = shader(g, "blur_fs", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 1);
+    SDL_GPUShader *qv = shader(g, &quad_vert, SDL_GPU_SHADERSTAGE_VERTEX);
+    SDL_GPUShader *qf = shader(g, &quad_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    SDL_GPUShader *bv = shader(g, &full_vert, SDL_GPU_SHADERSTAGE_VERTEX);
+    SDL_GPUShader *bf = shader(g, &blur_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
     if (qv && qf) g->quads = pipeline(g, qv, qf, true);
     if (bv && bf) g->blur = pipeline(g, bv, bf, false);
     if (qv) SDL_ReleaseGPUShader(device, qv);
