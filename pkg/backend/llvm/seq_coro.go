@@ -388,7 +388,7 @@ func (l *lowerer) seqAdvance(block *ir.Block, box value.Value, elemLL lltypes.Ty
 	i8ptr := lltypes.NewPointer(lltypes.I8)
 	promiseTy := lltypes.NewStruct(lltypes.I1, elemLL)
 	hdl := seqHandle(block, box)
-	block.NewCall(l.coroIntrinsic("llvm.coro.resume", lltypes.Void, i8ptr), hdl)
+	block.NewCall(l.seqResumeFn(), hdl)
 	pp := block.NewCall(l.coroIntrinsic("llvm.coro.promise", i8ptr, i8ptr, lltypes.I32, lltypes.I1), hdl, i32c(promiseAlign), constant.False)
 	promise := block.NewBitCast(pp, lltypes.NewPointer(promiseTy))
 	has = block.NewLoad(lltypes.I1, block.NewGetElementPtr(promiseTy, promise, i32c(0), i32c(0)))
@@ -490,6 +490,32 @@ func (l *lowerer) seqDropFn() value.Value {
 	entry.NewRet(nil)
 	l.seqDrop = fn
 	return constant.NewBitCast(fn, i8ptr) // the release shim takes its drop_fn as an i8*
+}
+
+// seqResumeFn is the resume every pull shares: resume the coroutine unless it is
+// done. A sequence walked to its end sits at its final suspend with `has` false, and
+// resuming it there is undefined — its resume pointer is null — so a value walked again
+// (a second `for`, or a comprehension clause run once per outer iteration) or asked for
+// `next()` once more would jump to address 0. Done, the promise still answers `has`
+// false, so the walk ends where it starts (12/04). A call rather than a branch here keeps
+// every pull's block straight for the temporary-release machinery.
+func (l *lowerer) seqResumeFn() *ir.Func {
+	if l.seqResume != nil {
+		return l.seqResume
+	}
+	i8ptr := lltypes.NewPointer(lltypes.I8)
+	fn := l.module.NewFunc("lyra_seq_resume", lltypes.Void, ir.NewParam("hdl", i8ptr))
+	fn.Linkage = enum.LinkageInternal
+	entry := fn.NewBlock("entry")
+	resume := fn.NewBlock("resume")
+	out := fn.NewBlock("out")
+	done := entry.NewCall(l.coroIntrinsic("llvm.coro.done", lltypes.I1, i8ptr), fn.Params[0])
+	entry.NewCondBr(done, out, resume)
+	resume.NewCall(l.coroIntrinsic("llvm.coro.resume", lltypes.Void, i8ptr), fn.Params[0])
+	resume.NewBr(out)
+	out.NewRet(nil)
+	l.seqResume = fn
+	return fn
 }
 
 // seqElem answers a `Seq<t>`'s element, resolved under the active substitution.

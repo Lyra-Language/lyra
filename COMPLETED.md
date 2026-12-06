@@ -9,6 +9,33 @@ Newest first.
 
 ## Dated log
 
+### 12/04/26 — A `Seq` beside other comprehension clauses
+
+`[n in ns, i in upto(n) | i]` was refused by name: a sequence had to be a comprehension's only
+clause, since it was consumed by inlining and the clause machinery only knew sources with a
+length. Once a clause naming an earlier one could be lowered at its depth and the box could grow
+(11/03), the refusal was only a missing source kind.
+
+- **`seqSource` is a `compSource` over `lowerSeqConsume`.** It has no capacity, so any
+  comprehension holding one grows, and it is lowered inside the loops before it as a dependent
+  clause is. That makes it run once per outer iteration **whether or not it names an earlier
+  clause**, which is what a `for` over it nested in theirs does, and what an inlined producer
+  has to do anyway: there is no materialized value to walk twice. The ownership pass already
+  treated every later clause's source as conditional, so an `own` argument there is duplicated
+  rather than moved on the first iteration.
+- **A sequence value walked to its end jumped to address 0 when walked again.** The test of a
+  held `Seq` beside an array (`[x in [10, 20], i in s | …]`) crashed under ASan on the second
+  outer iteration, and so did a plain second `for` over the same value: a coroutine at its final
+  suspend has a null resume pointer, and every pull resumed unconditionally. Without ASan the
+  optimized build happened to work. Every pull now goes through `lyra_seq_resume`, which resumes
+  only a coroutine that is not done. A done coroutine's promise still says `has` false, so the walk
+  ends where it starts. It is a call rather than a branch because `next()` builds its two arms
+  without one, for the temporary-release machinery's sake.
+- **The loop variable takes the sequence's element type** for `holdLoopVar`, as `lowerSeqComp`
+  does. No test catches its absence: a yield already retains for its consumer, so the hold has
+  nothing to protect in any program tried (a `ref` gen whose argument the result replaces,
+  elements yielded straight from it). It is kept for agreement with the sole-clause path.
+
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
 
 The renderer's four shaders were Metal source SDL compiled at start-up, so it was macOS's

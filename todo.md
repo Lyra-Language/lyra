@@ -1079,8 +1079,8 @@ The design is the *Lyra GUI — Design* document; `ui/README.md` maps what is bu
   array it was given (COMPLETED.md, 11/11).
 - **[DONE 11/11] A global reached through a namespace is a place**: `lib.queue[0] = 1`, a field,
   a whole reassignment, `+=`, a `mut` argument and `&mut` write the module's own (COMPLETED.md, 11/11).
-- **[OPEN] A `Seq` beside another clause** (`[n in ns, i in upto(n) | i]`) is still refused,
-  though the comprehension can now grow. It would need a `compSource` over `lowerSeqConsume`.
+- **[DONE 12/04] A `Seq` beside another clause** (`[n in ns, i in upto(n) | i]`) is lowered at its
+  depth and the comprehension grows; a value walked past its end no longer resumes a done coroutine. (COMPLETED.md, 12/04.)
 - **[DONE 09/29] A field, an element or a parenthesized expression is a comprehension
   source.** (COMPLETED.md, 09/29.)
 - **[DONE 10/19] A constant is a comprehension source** — `[p in PAIRS | p.1]` was a

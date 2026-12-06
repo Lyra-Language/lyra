@@ -323,15 +323,51 @@ let main = () -> void => {
 	}
 }
 
-// A sequence is still a comprehension's only clause, dependent or not.
-func TestEmit_ArrayCompDependentSequenceClauseIsRefused(t *testing.T) {
+// A sequence beside other clauses (until 12/04 refused: it had to be the only one): lowered
+// at its own depth, so it runs once per iteration of the clauses before it, naming one or
+// not, and the comprehension grows. Its elements are strings where that matters, under ASan:
+// a producer inlined inside the loops, its frames released at each iteration's end and on
+// the way out of a `?`.
+func TestExec_ArrayCompSequenceBesideOtherClauses(t *testing.T) {
 	t.Parallel()
-	_, err := emitSource(t, `
+	const gens = `
 let upto = gen (n: i64) -> Seq<i64> => { for i in 0..<n { yield i } }
-let main = () -> u8 => {
-  u8([n in [1, 2], i in upto(n) | i].len())
-}`)
-	if err == nil || !strings.Contains(err.Error(), "takes one clause") {
-		t.Fatalf("expected a sequence beside another clause to be refused, got %v", err)
+let words = gen (n: i64) -> Seq<string> => { for i in 0..<n { yield "w${i}" } }
+let show = (xs: []string) -> string => xs.join(" ")
+`
+	cases := []struct{ name, src, want string }{
+		{"naming the clause before it", gens + `
+let main = () -> void => print(show([n in [1, 2, 3], i in upto(n) | "${n}:${i}"]))`,
+			"1:0 2:0 2:1 3:0 3:1 3:2"},
+		{"first, before an array", gens + `
+let main = () -> void => print(show([w in words(2), s in ["a", "b"] | w ++ s]))`,
+			"w0a w0b w1a w1b"},
+		{"between two arrays, naming none, with a guard", gens + `
+let main = () -> void => print(show([x in [1, 2], w in words(3), z in ["!"] | w != "w1" | "${x}${w}${z}"]))`,
+			"1w0! 1w2! 2w0! 2w2!"},
+		{"two, the second naming the first", gens + `
+let main = () -> void => print(show([i in upto(3), w in words(i) | "${i}${w}"]))`,
+			"1w0 2w0 2w1"},
+		{"a range before it", gens + `
+let main = () -> void => print("${[n in 1..<=3, i in upto(n) | i].len()}")`,
+			"6"},
+		{"left by a ?", gens + `
+let one = (w: string) -> Maybe<string> => if w == "w2" { None } else { Some(w) }
+let all = (n: i64) -> Maybe<[]string> => Some([k in [0, 1], w in words(n) | one(w)?])
+let say = (m: Maybe<[]string>) -> string => match m { Some(ws) => show(ws), None => "none" }
+let main = () -> void => print("${say(all(2))} | ${say(all(3))}")`, "w0 w1 w0 w1 | none"},
+		{"a sequence value, walked once", gens + `
+let main = () -> void => {
+  let s = upto(2)
+  print("${[x in [10, 20], i in s | x + i].len()}")
+}`, "2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := strings.TrimSpace(buildAndRunASanStdout(t, c.src)); got != c.want {
+				t.Errorf("got %q; want %q", got, c.want)
+			}
+		})
 	}
 }

@@ -116,6 +116,36 @@ let main = () -> void => {
 	}
 }
 
+// A sequence value walked to its end and asked again (until 12/04 a jump to address 0
+// under ASan, and undefined without it): it sits at its final suspend, where resuming is
+// undefined, so every pull resumes only a coroutine that is not done — and one that is
+// answers no element. A second `for`, a `next()` past the end, an adapter's value walked
+// twice, each with managed elements.
+func TestExec_SeqValueWalkedPastItsEnd(t *testing.T) {
+	t.Parallel()
+	out := buildAndRunASanStdout(t, `
+let words = pure gen (n: i64) -> Seq<string> => { for i in 0..<n { yield "w${i}" } }
+let main = () -> void => {
+  let s = words(2)
+  var seen: []string = []
+  for w in s { seen.push(w) }
+  for w in s { seen.push("again " ++ w) }
+  var c = words(1)
+  let a = c.next().unwrap_or("-")
+  let b = c.next().unwrap_or("-")
+  let d = c.next().unwrap_or("-")
+  let loud = words(2).map((w) => w ++ "!")
+  var n = 0
+  for w in loud { n += w.len() }
+  for w in loud { n += 100 }
+  print("${seen.join(",")} ${a}${b}${d} ${n}")
+}
+`)
+	if got, want := strings.TrimSpace(out), "w0,w1 w0-- 6"; got != want {
+		t.Errorf("printed %q; want %q", got, want)
+	}
+}
+
 // Managed state through the value form, under ASan: elements handed across the promise
 // carry a +1 for the consumer; a coroutine dropped while suspended releases what its
 // body still held — the string parameter it retained on entry, and the element left in

@@ -99,14 +99,16 @@ func (l *lowerer) lowerArrayComp(block *ir.Block, e *ast.ArrayCompExpr) (value.V
 	}
 	stride := bufferStride(elemSize, elemAlign)
 
-	// A sequence source has no length to size the box from, so it takes the growing
-	// path (seq_lower.go) — alone: it is consumed by inlining, not by a compSource.
+	// A sequence source has no length to size the box from, so the comprehension grows.
+	// Alone it is the growing path of its own (seq_lower.go); beside other clauses it is a
+	// source lowered at its own depth, as one naming an earlier clause is (seqSource).
+	seqClauses := make([]bool, len(e.Generators))
 	for i := range e.Generators {
 		if srcType, ok := l.recordedType(e.Generators[i].Value); ok && isSeqType(srcType) {
-			if len(e.Generators) != 1 {
-				return nil, nil, errSeqStage1("a comprehension over a sequence takes one clause; nest the others inside it")
+			if len(e.Generators) == 1 {
+				return l.lowerSeqComp(block, e, &e.Generators[i], dynType)
 			}
-			return l.lowerSeqComp(block, e, &e.Generators[i], dynType)
+			seqClauses[i] = true
 		}
 	}
 
@@ -116,12 +118,13 @@ func (l *lowerer) lowerArrayComp(block *ir.Block, e *ast.ArrayCompExpr) (value.V
 
 	// A source naming no earlier clause is materialized **once, before the loops**, which
 	// is what makes the capacity computable up front. One that names an earlier clause
-	// stays nil here: emitCompLoops lowers it inside the loop it depends on.
+	// stays nil here: emitCompLoops lowers it inside the loop it depends on. So does a
+	// sequence, which has no value to materialize: it is inlined where it is consumed.
 	dependent := dependentClauses(e.Generators)
 	grows := false
 	sources := make([]*compSource, len(e.Generators))
 	for i := range e.Generators {
-		if dependent[i] {
+		if dependent[i] || seqClauses[i] {
 			grows = true
 			continue
 		}
@@ -283,8 +286,12 @@ func (l *lowerer) emitCompLoops(block *ir.Block, e *ast.ArrayCompExpr, sources [
 	slot := block.Parent.Blocks[0].NewAlloca(src.elemLL)
 	l.locals[gen.Identifier] = slot
 	srcType, _ := l.recordedType(gen.Value)
+	elem := arrayElementType(srcType)
+	if seqElement, ok := seqElem(srcType); ok {
+		elem = seqElement
+	}
 	return src.emit(block, slot, func(body *ir.Block) (*ir.Block, error) {
-		endIteration, err := l.holdLoopVar(body, gen.Value, slot, src.elemLL, arrayElementType(srcType))
+		endIteration, err := l.holdLoopVar(body, gen.Value, slot, src.elemLL, elem)
 		if err != nil {
 			return nil, err
 		}
@@ -416,6 +423,9 @@ func (l *lowerer) lowerCompSource(block *ir.Block, gen *ast.Generator) (compSour
 	if types.IsString(srcType) {
 		return l.stringSource(block, gen)
 	}
+	if elem, ok := seqElem(srcType); ok && isSeqType(srcType) {
+		return l.seqSource(block, gen, elem)
+	}
 	switch it := srcType.(type) {
 	case types.StaticArrayType:
 		var (
@@ -458,6 +468,29 @@ func (l *lowerer) lowerCompSource(block *ir.Block, gen *ast.Generator) (compSour
 	// which makes this the backstop rather than a deferral.
 	return compSource{}, nil, fmt.Errorf(
 		"llvm: a comprehension over %s is not implemented — a clause's source must be an array, a range, or a string", srcType)
+}
+
+// seqSource is a sequence beside other clauses: the producer inlined at this clause's depth
+// (lowerSeqConsume), the body run for each element it yields. **It has no capacity**, so a
+// comprehension holding one grows (lowerArrayComp), and it is lowered inside the loops before
+// it, as a source naming an earlier clause is — so it runs once per iteration of the clauses
+// before it, whether or not it names one, as a `for` over it nested in theirs would. A
+// sequence *value* (a binding holding a coroutine) is pulled where it was left: walked whole
+// on the first iteration, it yields nothing on the next, as that nested `for` would find it.
+func (l *lowerer) seqSource(block *ir.Block, gen *ast.Generator, elem types.Type) (compSource, *ir.Block, error) {
+	elemLL, err := l.lowerType(elem)
+	if err != nil {
+		return compSource{}, nil, err
+	}
+	return compSource{
+		elemLL: elemLL,
+		emit: func(block *ir.Block, slot value.Value, body func(*ir.Block) (*ir.Block, error)) (*ir.Block, error) {
+			return l.lowerSeqConsume(block, gen.Value, func(b *ir.Block, element value.Value) (*ir.Block, error) {
+				b.NewStore(element, slot)
+				return body(b)
+			})
+		},
+	}, block, nil
 }
 
 // rangeSource walks `start..<end` / `start..<=end` with an optional step.

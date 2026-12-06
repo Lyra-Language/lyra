@@ -470,6 +470,7 @@ type lowerer struct {
 	pendingCoros   []coroWork
 	seqCoroCount   int
 	seqDrop        *ir.Func
+	seqResume      *ir.Func
 	coroIntrinsics map[string]*ir.Func
 	funcParams     map[string][]ast.Parameter  // name → its declared parameters (call sites need the `mut` by-ref modes)
 	overloads      map[*ast.LambdaExpr]emitted // receiver-keyed overloads, by declaration (see overloads.go)

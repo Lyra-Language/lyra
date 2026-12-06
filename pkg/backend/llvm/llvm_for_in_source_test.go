@@ -514,6 +514,11 @@ let main = () -> void => {
   var ys = mk(1)
   print([y in walk_bare(ys) | swap_for(ys, y)].join(","))
 }`, "n1,m1"},
+		{"a comprehension over a `ref` gen beside another clause", `
+let main = () -> void => {
+  var ys = mk(1)
+  print([k in [0, 1], y in walk_ref(ys) | swap_for(ys, y)].join(","))
+}`, "n1,m1,n9,m9"},
 		{"a comprehension's element overwritten", `
 let poke = (xs: mut []string, s: string) -> string => { xs[0] = "c" ++ "3"; xs[1] = "d" ++ "4"; s ++ "!" }
 let main = () -> void => {

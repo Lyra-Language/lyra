@@ -414,17 +414,21 @@ Prelude, `where t: Ord`, `self` receiver (`a.min(b)` = `min(a, b)`). `min` keeps
 - **Several clauses nest left to right**: in `[y in ys, x in xs | …]` the `y` clause is the
   outer loop, so `ys = [10, 20]`, `xs = [1, 2, 3]` yields the pairs in the order `10:1
   10:2 10:3 20:1 …`.
-- A source is an array, a range, a string (by rune), or one `Seq`, **written** as a name
+- A source is an array, a range, a string (by rune), or a `Seq`, **written** as a name
   (a constant's too, `PAIRS`, since 10/19), a call, a field or an element (`g.sprites`,
   `grid[0]`, since 09/29), a tuple's element (`g.1`, since 10/27), or a literal; anything
   else is parenthesized.
 - **A source may name an earlier clause** (`[row in grid, cell in row | cell]`, since 11/03),
   and then runs once per iteration of the clauses before it. A source naming none runs once,
   before any loop, even beside one that does. Mentioning the name is what counts, so a lambda
-  in the source that merely reuses it makes the source run per iteration too. A `Seq` is still
-  a comprehension's only clause.
+  in the source that merely reuses it makes the source run per iteration too.
+- **A `Seq` beside other clauses runs once per iteration of the clauses before it**, naming
+  one or not (since 12/04), as a `for` over it nested in theirs would: `[x in [1, 2], w in
+  words(3) | …]` calls `words` twice. A sequence *value* is pulled where it was left, so one
+  walked whole on the first iteration yields nothing on the next.
 - The box is allocated once at the product of the sources' lengths, computed up front. With a
-  source naming an earlier clause there is no such product: the box starts empty and grows.
+  source naming an earlier clause, or a `Seq`, there is no such product: the box starts empty
+  and grows.
 - The result is any expression, and the brackets make a `[]T` — there is no `collect`.
 
 **Sorting** (all ordinary Lyra in `std/prelude/array.lyra`):
@@ -578,7 +582,7 @@ by slice against `examples/calendar`; what exists is what that program has neede
 A `gen` function yields into a `Seq<t>`; combinators are Lyra in `std/prelude/seq.lyra` (`seq`, `map`, `filter`, `take`, `take_while`, `zip`, `to_array`, `sum`, `count`, `first`).
 
 - **Consumed where written** (`for x in xs.seq().filter(p).map(f)`, or a terminal like `sum`): one fused loop, no allocation.
-- **Held as a value** (binding, argument, field): a cursor over an LLVM coroutine; `s.next()` steps it (`mut` receiver); copies share the cursor; the last reference destroys the coroutine.
+- **Held as a value** (binding, argument, field): a cursor over an LLVM coroutine; `s.next()` steps it (`mut` receiver); copies share the cursor; the last reference destroys the coroutine. **One walked to its end stays there**: a second `for` over it runs no iterations and `next()` answers `None`.
 - `Seq<t>` is compiler-known by name, declared nowhere; a program's own `Seq` wins.
 - A `gen` function (a **generator function** — never just "generator", which used to name a comprehension clause too) must declare `-> Seq<t>`; body is void; `yield e` checks `e: t`; `yield from s` lowers only for sequences (write the loop for arrays/ranges).
 - Consumers: `for-in` and comprehensions. Brackets make an array; there is no `collect`. Eager `map`/`filter` on `[]t` coexist via receiver-keyed overloading.
