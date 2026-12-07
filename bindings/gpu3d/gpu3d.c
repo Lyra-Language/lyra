@@ -31,6 +31,7 @@ enum { MATERIAL_FLAGS = 55, MATERIAL_THICKNESS = 56 };
 struct Mesh {
     SDL_GPUBuffer *vertices, *indices;
     Uint32 index_count;
+    int64_t vertex_count;
 };
 
 struct Texture {
@@ -152,7 +153,9 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
 }
 
 // `bytes` into `buffer` through a transfer buffer, in a command buffer of its own.
-static bool upload_buffer(LyraGpu3d *g, SDL_GPUBuffer *buffer, const void *bytes, Uint32 size) {
+// `size` bytes copied into `buffer`. Cycling gives the buffer fresh memory when a frame still in
+// flight reads it, so rewriting a mesh between frames never tears the one being drawn.
+static bool upload_buffer(LyraGpu3d *g, SDL_GPUBuffer *buffer, const void *bytes, Uint32 size, bool cycle) {
     SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size };
     SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
     if (!tb) return false;
@@ -163,7 +166,7 @@ static bool upload_buffer(LyraGpu3d *g, SDL_GPUBuffer *buffer, const void *bytes
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb };
     SDL_GPUBufferRegion dst = { .buffer = buffer, .size = size };
-    SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+    SDL_UploadToGPUBuffer(copy, &src, &dst, cycle);
     SDL_EndGPUCopyPass(copy);
     SDL_SubmitGPUCommandBuffer(cmd);
     SDL_ReleaseGPUTransferBuffer(g->device, tb);
@@ -333,9 +336,10 @@ int64_t lyra_gpu3d_mesh(LyraGpu3d *g, const float *vertices, int64_t vertex_coun
         .vertices = SDL_CreateGPUBuffer(g->device, &vinfo),
         .indices = SDL_CreateGPUBuffer(g->device, &iinfo),
         .index_count = (Uint32)index_count,
+        .vertex_count = vertex_count,
     };
-    if (!m.vertices || !m.indices || !upload_buffer(g, m.vertices, vertices, vbytes) ||
-        !upload_buffer(g, m.indices, indices, ibytes)) {
+    if (!m.vertices || !m.indices || !upload_buffer(g, m.vertices, vertices, vbytes, false) ||
+        !upload_buffer(g, m.indices, indices, ibytes, false)) {
         if (m.vertices) SDL_ReleaseGPUBuffer(g->device, m.vertices);
         if (m.indices) SDL_ReleaseGPUBuffer(g->device, m.indices);
         return -1;
@@ -352,6 +356,15 @@ int64_t lyra_gpu3d_mesh(LyraGpu3d *g, const float *vertices, int64_t vertex_coun
     }
     g->meshes[g->mesh_count] = m;
     return g->mesh_count++;
+}
+
+// Mesh `id`'s vertices replaced by as many new ones (a morphed mesh, each frame); false where it
+// is none or the count differs.
+bool lyra_gpu3d_update_mesh(LyraGpu3d *g, int64_t id, const float *vertices, int64_t vertex_count) {
+    if (id < 0 || id >= g->mesh_count || !g->meshes[id].vertices) return false;
+    if (vertex_count != g->meshes[id].vertex_count) return false;
+    Uint32 vbytes = (Uint32)(vertex_count * VERTEX_FLOATS * sizeof(float));
+    return upload_buffer(g, g->meshes[id].vertices, vertices, vbytes, true);
 }
 
 bool lyra_gpu3d_release_mesh(LyraGpu3d *g, int64_t id) {

@@ -22,7 +22,8 @@ import (
 // over them; indices of each of the three widths; a material with KHR_texture_transform and
 // KHR_materials_emissive_strength; a node hierarchy of TRS and a matrix; a skin; and a clip
 // with a Linear translation, a Linear rotation (slerped), a Step scale and a CubicSpline
-// translation. Every value printed is worked out here by hand. A required extension it does
+// translation; a morph target given by a sparse accessor with no view, blended by the mesh's
+// default weight at rest and by a weights channel posed. Every value printed is worked out here by hand. A required extension it does
 // not read, a GLB cut short, and a buffer that is not there are refused, each saying why.
 func TestRun_GltfReadsEveryAccessorNodeSkinAndClip(t *testing.T) {
 	t.Parallel()
@@ -64,7 +65,7 @@ func TestRun_GltfReadsEveryAccessorNodeSkinAndClip(t *testing.T) {
 		d["buffers"] = []any{map[string]any{"byteLength": len(bin), "uri": "nowhere.bin"}}
 	}))
 
-	program := `import std.gltf.{ read_gltf, Model, Linear, Step, CubicSpline, Opaque, Mask, Blend, Target,
+	program := `import std.gltf.{ read_gltf, morphed, Model, Primitive, Linear, Step, CubicSpline, Opaque, Mask, Blend, Target,
   Translation, Rotation, Scale, Weights, TextureOffset, TextureRotation, TextureScale,
   BaseColorFactor, EmissiveFactor, MetallicFactor, RoughnessFactor, EmissiveStrength, Unread, Directional, Point, Spot }
 import std.math.{ Vec3, Quat, Mat4 }
@@ -94,6 +95,7 @@ let report = (m: Model) -> void => {
   println("joints ${ints(p.joints)}")
   println("weights ${floats(p.weights)}")
   println("min ${vec(p.min)} max ${vec(p.max)}")
+  println("targets ${p.targets.len()} weights ${floats(mesh.weights)} offsets ${floats(p.targets[0].positions)}")
   for q in mesh.primitives {
     println("mode ${q.mode} material ${q.material} indices ${ints(q.indices)}")
   }
@@ -125,6 +127,8 @@ let report = (m: Model) -> void => {
   for i in 0..<joints.len() {
     println("joint ${i} at ${vec3_at(joints[i], 12)} x ${f(joints[i].m[0])}")
   }
+  let still = m.rest_pose()
+  println("rest weights ${floats(still.weights[0])} vertex 3 ${vertex(morphed(p, still.weights[0]), 3)}")
   match m.bounds(rest) {
     Some((lo, hi)) => println("bounds ${vec(lo)} to ${vec(hi)}"),
     None => println("no bounds"),
@@ -145,6 +149,7 @@ let report = (m: Model) -> void => {
     let mat = pose.material_at(0)
     let t = mat.base_color_texture
     println("  offset ${f(t.offset_x)} ${f(t.offset_y)} base ${floats(mat.base_color.slice(0, 4))} rotation ${f(mat.emissive_texture.rotation)} scale ${vec(pose.scales[3])}")
+    println("  weights ${floats(pose.weights[0])} vertex 3 ${vertex(morphed(p, pose.weights[0]), 3)}")
   }
   for l in m.lights {
     let kind = match l.kind {
@@ -191,6 +196,9 @@ let ints = pure (xs: []u32) -> string => {
 
 let vec = pure (v: Vec3) -> string => "(${f(v.x)} ${f(v.y)} ${f(v.z)})"
 
+let vertex = pure (p: Primitive, v: i64) -> string =>
+  "(${f(p.positions[v * 3])} ${f(p.positions[v * 3 + 1])} ${f(p.positions[v * 3 + 2])})"
+
 let quat = pure (q: Quat) -> string => "(${f(q.x)} ${f(q.y)} ${f(q.z)} ${f(q.w)})"
 
 let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 1])} ${f(m.m[at + 2])})"
@@ -215,6 +223,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"joints 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0",
 		"weights 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000",
 		"min (0.000 0.000 0.000) max (1.000 1.000 0.000)",
+		"targets 1 weights 0.250 offsets 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 2.000",
 		"mode 4 material 0 indices 0 1 2 2 1 3",
 		"mode 4 material -1 indices 0 2 3",
 		"mode 4 material -1 indices 3 2 1",
@@ -237,8 +246,10 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"joint 1 at (-1.000 1.000 3.000) x 2.000",
 		// Joint 0 moves a vertex by (1, 1, 0); joint 1 doubles it and moves it by (-1, 1, 3):
 		// (1,1,0) (2,1,0) (1,2,0) and (1,3,3).
+		// The mesh's default weight, a quarter of the offset.
+		"rest weights 0.250 vertex 3 (1.000 1.000 0.500)",
 		"bounds (1.000 1.000 0.000) to (2.000 3.000 3.000)",
-		"clip walk 9 channels over 2.000",
+		"clip walk 10 channels over 2.000",
 		"channel node 1 material -1 linear translation 3 keys 9 values",
 		"channel node 3 material -1 linear rotation 3 keys 12 values",
 		"channel node 1 material -1 step scale 3 keys 9 values",
@@ -250,18 +261,22 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"channel node -1 material 0 linear rotation 4 3 keys 3 values",
 		"channel node -1 material -1 linear unread 3 keys 6 values",
 		"channel node 3 material -1 step scale 3 keys 9 values",
+		"channel node 0 material -1 linear weights 3 keys 3 values",
 		// t 0.5: translation halfway from (1,0,0) to (3,0,0); rotation halfway to 90° about z
 		// (45°); scale still key 0's; the spline's x by Hermite.
 		"at 0.500: (2.000 0.000 0.000) (0.000 0.000 " + fx(s225) + " " + fx(c225) + ") (1.000 1.000 1.000) (" + fx(cubic(0, 4, 2, -2)) + " 0.000 0.000)",
 		// The colour is a straight blend, not slerped as a rotation's four floats are.
 		"  offset 0.250 0.125 base 0.500 0.500 0.000 1.000 rotation 0.500 scale (1.000 1.000 1.000)",
+		"  weights 0.500 vertex 3 (1.000 1.000 1.000)",
 		// t 1.5: translation halfway from (3,0,0) to (3,2,0); rotation halfway from 90° to
 		// 180° (135°); scale key 1's; the spline from key 1 to key 2.
 		"at 1.500: (3.000 1.000 0.000) (0.000 0.000 " + fx(math.Sin(3*math.Pi/8)) + " " + fx(math.Cos(3*math.Pi/8)) + ") (2.000 2.000 2.000) (" + fx(cubic(2, 0, 2, 6)) + " 0.000 0.000)",
 		"  offset 0.750 0.625 base 0.000 0.500 0.500 0.750 rotation 1.500 scale (2.000 2.000 2.000)",
+		"  weights 1.500 vertex 3 (1.000 1.000 3.000)",
 		// Past the end, every channel holds its last key.
 		"at 9.000: (3.000 2.000 0.000) (0.000 0.000 1.000 0.000) (3.000 3.000 3.000) (2.000 0.000 0.000)",
 		"  offset 1.000 1.000 base 0.000 0.000 1.000 0.500 rotation 2.000 scale (3.000 3.000 3.000)",
+		"  weights 2.000 vertex 3 (1.000 1.000 4.000)",
 		// A spot as written, and a directional light with the extension's defaults.
 		"light torch spot (1.000 0.500 0.250) x 20.000 range 9.000 cone 0.200 to 0.500",
 		"light  directional (1.000 1.000 1.000) x 1.000 range 0.000 cone 0.000 to " + fx(math.Pi/4),
@@ -396,6 +411,14 @@ func gltfFixture() ([]byte, map[string]any) {
 	start = b.Len()
 	le([]float32{0, 1, 2})
 	view(start, 0, 0)
+	// Views 16–17: a morph target's sparse index (u8) and its offset, moving vertex 3 by (0, 0, 2).
+	start = b.Len()
+	le(uint8(3))
+	pad()
+	view(start, 0, 0)
+	start = b.Len()
+	le([3]float32{0, 0, 2})
+	view(start, 0, 0)
 
 	acc := func(v, offset, count int, ctype int, typ string, extra map[string]any) map[string]any {
 		a := map[string]any{"bufferView": v, "byteOffset": offset, "count": count, "componentType": ctype, "type": typ}
@@ -424,6 +447,12 @@ func gltfFixture() ([]byte, map[string]any) {
 		acc(13, 0, 3, 5126, "VEC2", nil),
 		acc(14, 0, 3, 5126, "VEC4", nil),
 		acc(15, 0, 3, 5126, "SCALAR", nil),
+		// Sparse alone, no view: zeros, but for the one offset.
+		map[string]any{"count": 4, "componentType": 5126, "type": "VEC3", "sparse": map[string]any{
+			"count":   1,
+			"indices": map[string]any{"bufferView": 16, "componentType": 5121},
+			"values":  map[string]any{"bufferView": 17},
+		}},
 	}
 	pointer := func(sampler int, to string) map[string]any {
 		return map[string]any{"sampler": sampler, "target": map[string]any{"path": "pointer", "extensions": map[string]any{
@@ -450,10 +479,10 @@ func gltfFixture() ([]byte, map[string]any) {
 			map[string]any{"name": "spline"},
 		},
 		"meshes": []any{map[string]any{"name": "body", "primitives": []any{
-			map[string]any{"attributes": attrs, "indices": 5, "material": 0},
+			map[string]any{"attributes": attrs, "indices": 5, "material": 0, "targets": []any{map[string]any{"POSITION": 17}}},
 			map[string]any{"attributes": attrs, "indices": 6},
 			map[string]any{"attributes": attrs, "indices": 7, "mode": 4},
-		}}},
+		}, "weights": []any{0.25}}},
 		"materials": []any{map[string]any{
 			"pbrMetallicRoughness": map[string]any{
 				"baseColorFactor": []any{0.5, 0.25, 1, 0.75},
@@ -500,6 +529,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				pointer(6, "/materials/0/emissiveTexture/extensions/KHR_texture_transform/rotation"),
 				pointer(4, "/materials/0/extensions/KHR_materials_sheen/sheenColorTexture/extensions/KHR_texture_transform/offset"),
 				pointer(2, "/nodes/3/scale"),
+				map[string]any{"sampler": 6, "target": map[string]any{"node": 0, "path": "weights"}},
 			},
 		}},
 		"accessors":   accessors,

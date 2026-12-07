@@ -85,6 +85,13 @@ pub let mesh = (g: Gpu3d, vertices: []f32, indices: []u32) -> Maybe<i64> => {
   if id < 0 { None } else { Some(id) }
 }
 
+/// Mesh `id`'s vertices replaced by `vertices`, as many as it had (a morphed mesh, each frame);
+/// false where it is none or the count differs.
+pub let update_mesh = (g: Gpu3d, id: i64, vertices: []f32) -> bool =>
+  unsafe {
+    lyra_gpu3d_update_mesh(g, id, vertices.data(), vertices.len() / VERTEX_FLOATS)
+  }
+
 /// Mesh `id` let go; false where it is none.
 pub let release_mesh = (g: Gpu3d, id: i64) -> bool =>
   unsafe { lyra_gpu3d_release_mesh(g, id) }
@@ -165,6 +172,12 @@ unsafe extern lyra_gpu3d_mesh: (
   indices: ^u32,
   index_count: i64
 ) -> i64
+unsafe extern lyra_gpu3d_update_mesh: (
+  g: Gpu3d,
+  id: i64,
+  vertices: ^f32,
+  vertex_count: i64
+) -> bool
 unsafe extern lyra_gpu3d_release_mesh: (g: Gpu3d, id: i64) -> bool
 unsafe extern lyra_gpu3d_texture: (
   g: Gpu3d,

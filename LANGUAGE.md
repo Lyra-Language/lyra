@@ -532,8 +532,11 @@ strength factors, and a node's properties; a pointer to anything else is a chann
 refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`
 a `Directional`, `Point` or `Spot` kind, its colour, intensity, range and cone, the
 extension's defaults filled in) and carried by nodes (`node.light`); `placed_lights(worlds)`
-gives each shown one where its node puts it, shining down the node's −Z. Morph targets and
-cameras are not read.
+gives each shown one where its node puts it, shining down the node's −Z. **Morph targets are
+read** as a primitive's `targets` (position and normal offsets) with a mesh's or node's default
+`weights`; a `Pose` holds each node's weights (`pose.weights`, a clip's weights channels moving
+them), and `morphed(primitive, weights)` gives the primitive with its targets blended in.
+Cameras and a target's tangent offsets are not read.
 
 `std.obj`'s `read_obj(path)` reads a Wavefront OBJ and its MTL files into the same `Model`: one
 mesh on one node, a primitive a material, each polygon a fan, texture coordinates flipped

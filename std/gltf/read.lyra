@@ -91,7 +91,8 @@ pub let parse_gltf = pure (
     }
     meshes.push(Mesh {
       name: field(m, "name").as_text().unwrap_or(""),
-      primitives: prims
+      primitives: prims,
+      weights: number_list(field(m, "weights")),
     })
   }
   var images: []Image = []
@@ -303,6 +304,13 @@ impl Reader {
     var colors = self.attribute(attrs, "COLOR_0", 4)
     let color_width = self.width_of(field(attrs, "COLOR_0").as_int().unwrap_or(-1))
     if color_width == 3 { colors = with_alpha(colors) }
+    var targets: []MorphTarget = []
+    for t in field(p, "targets").elements() {
+      targets.push(MorphTarget {
+        positions: self.attribute(t, "POSITION", 3),
+        normals: self.attribute(t, "NORMAL", 3)
+      })
+    }
     let index_at = field(p, "indices").as_int().unwrap_or(-1)
     var indices: []u32 = []
     if index_at >= 0 {
@@ -339,6 +347,7 @@ impl Reader {
       material: field(p, "material").as_int().unwrap_or(-1),
       min: lo,
       max: hi,
+      targets: targets,
     })
   }
 
@@ -659,6 +668,7 @@ let node_of = pure (n: JsonValue) -> Node => {
     ).as_int().unwrap_or(
       -1
     ),
+    weights: number_list(field(n, "weights")),
   }
 }
 
@@ -742,6 +752,12 @@ let number_at = pure (v: JsonValue, i: i64, fallback: f32) -> f32 => match v.ele
 let int_list = pure (v: JsonValue) -> []i64 => {
   var out: []i64 = []
   for e in v.elements() { out.push(e.as_int().unwrap_or(-1)) }
+  out
+}
+
+let number_list = pure (v: JsonValue) -> []f32 => {
+  var out: []f32 = []
+  for e in v.elements() { out.push(f32(e.as_number().unwrap_or(0.0))) }
   out
 }
 

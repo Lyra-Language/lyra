@@ -8,6 +8,7 @@ import std.gltf.{
   Point,
   Spot,
   Primitive,
+  morphed,
   Material,
   TextureRef,
   Opaque,
@@ -25,6 +26,11 @@ pub struct Uploaded {
   meshes: [][]i64,
   /// Each glTF texture's GPU texture, -1 for one whose image did not decode.
   textures: []i64,
+  /// Each node's own GPU meshes for its mesh's morphed primitives, which [draw_model] rewrites
+  /// with the node's weights blended in — -1 for a primitive with no targets, and empty for a
+  /// node whose mesh has none. A node's own, since two nodes may share a mesh and weigh it
+  /// differently.
+  morphs: [][]i64,
   /// What was left out, a line each: an image in a format not decoded here, a primitive of
   /// points or lines.
   notes: []string,
@@ -80,12 +86,43 @@ pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
     }
     meshes.push(ids)
   }
-  Uploaded { meshes: meshes, textures: textures, notes: notes }
+  var morphs: [][]i64 = []
+  for node in model.nodes {
+    var ids: []i64 = []
+    if node.mesh >= 0 && node.mesh < model.meshes.len() {
+      let prims = model.meshes[node.mesh].primitives
+      var any = false
+      for p in prims {
+        if p.targets.len() > 0 { any = true }
+      }
+      if any {
+        for k in 0..<prims.len() {
+          let p = prims[k]
+          let drawn = meshes[node.mesh][k] >= 0
+          ids.push(if drawn && p.targets.len() > 0 {
+            mesh(g, interleaved(p), p.indices).unwrap_or(-1)
+          } else { -1 })
+        }
+      }
+    }
+    morphs.push(ids)
+  }
+  Uploaded {
+    meshes: meshes,
+    textures: textures,
+    morphs: morphs,
+    notes: notes
+  }
 }
 
 /// Everything [upload] put on the GPU, let go.
 pub let release = (g: Gpu3d, up: Uploaded) -> void => {
   for ids in up.meshes {
+    for id in ids {
+      if id >= 0 { release_mesh(g, id) }
+    }
+  }
+  for ids in up.morphs {
     for id in ids {
       if id >= 0 { release_mesh(g, id) }
     }
@@ -116,8 +153,8 @@ pub let camera = pure (
   out
 }
 
-/// One frame of `model` drawn in `pose` (its nodes placed and its materials as a clip has them,
-/// `std.gltf`'s `posed` or `rest_pose`) under `transform`, seen by `camera`: every opaque
+/// One frame of `model` drawn in `pose` (its nodes placed, morphed and its materials as a clip
+/// has them, `std.gltf`'s `posed` or `rest_pose`) under `transform`, seen by `camera`: every opaque
 /// primitive; then every transmissive one ([TRANSMIT]), refracting what the opaque ones drew;
 /// then every blended one, furthest first, depth not written, so a pane behind another shows.
 pub let draw_model = (
@@ -152,9 +189,15 @@ pub let draw_model = (
     let normals = place.normal_matrix()
     let prims = model.meshes[node.mesh].primitives
     for k in 0..<prims.len() {
-      let id = up.meshes[node.mesh][k]
+      var id = up.meshes[node.mesh][k]
       if id < 0 { continue }
       let p = prims[k]
+      // A morphed primitive is drawn from the node's own mesh, its vertices blended anew.
+      if n < up.morphs.len() && k < up.morphs[n].len() && up.morphs[n][k] >= 0 {
+        id = up.morphs[n][k]
+        let weights = if n < pose.weights.len() { pose.weights[n] } else { [] }
+        update_mesh(g, id, interleaved(morphed(p, weights)))
+      }
       let material = pose.material_at(p.material)
       let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
       let see_through = match material.alpha_mode {

@@ -781,6 +781,11 @@ ones (glTF's `BLEND`) furthest first with depth not written.
   the swapchain format allows it, resolved and blitted (`LYRA_GPU3D_NOMSAA` turns it off).
 - **A skinned mesh is placed by its joints alone**, as glTF says, its node's transform
   ignored; a rigid one by its node's world matrix.
+- **Morph targets are blended on the CPU**: `upload` gives each node whose mesh has targets its
+  own GPU meshes (`Uploaded.morphs`, a node's own since two nodes may weigh one mesh
+  differently), and `draw_model` rewrites them each frame with `std.gltf`'s `morphed` vertices
+  through `update_mesh`, which cycles the buffer so a frame in flight keeps the old ones. A
+  morphed mesh is then skinned like any other.
 - **Built by `bindings/gpu3d/build.sh`**, which `./build.sh` runs, into
   `build/lib/liblyra-gpu3d.a` wherever SDL3 is; without it `gpu3d_stub.c`, whose `create`
   answers `None`, as it does at run time on a machine with no Vulkan or Metal driver.

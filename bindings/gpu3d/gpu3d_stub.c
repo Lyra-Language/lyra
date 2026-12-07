@@ -10,6 +10,10 @@ int64_t lyra_gpu3d_mesh(void *g, const float *v, int64_t vc, const uint32_t *i, 
   return -1;
 }
 bool lyra_gpu3d_release_mesh(void *g, int64_t id) { (void)g; (void)id; return false; }
+bool lyra_gpu3d_update_mesh(void *g, int64_t id, const float *v, int64_t vc) {
+  (void)g; (void)id; (void)v; (void)vc;
+  return false;
+}
 int64_t lyra_gpu3d_texture(void *g, int64_t w, int64_t h, const uint8_t *rgba, int64_t mag, int64_t min,
                            int64_t ws, int64_t wt) {
   (void)g; (void)w; (void)h; (void)rgba; (void)mag; (void)min; (void)ws; (void)wt;

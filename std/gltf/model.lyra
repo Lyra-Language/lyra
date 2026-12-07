@@ -26,9 +26,12 @@ module std.gltf
 //! **Images stay encoded.** An image is its bytes and MIME type; decoding is the renderer's
 //! (`std.png` for PNG, `bindings.jpeg` for JPEG), since a viewer may want neither.
 //!
-//! **Not read yet**: morph targets (a primitive's `targets` and a mesh's `weights`), cameras,
-//! lights (`KHR_lights_punctual`) and Draco or meshopt compression — a model needing one of
-//! the compressions is refused, saying so.
+//! **Morph targets** are read as a primitive's [Primitive.targets] (position and normal
+//! offsets) and a mesh's or node's default weights; a clip's weights channels move them in the
+//! [Pose], and [morphed] gives a primitive with its targets blended in.
+//!
+//! **Not read yet**: cameras, a morph target's tangent offsets, and Draco or meshopt compression
+//! — a model needing one of the compressions is refused, saying so.
 
 import std.math.{ Vec3, Quat, Mat4 }
 
@@ -54,6 +57,8 @@ pub struct Model {
 pub struct Mesh {
   name: string,
   primitives: []Primitive,
+  /// Its morph targets' default weights, one a target; empty for none (all 0).
+  weights: []f32 = [],
 }
 
 /// A run of geometry drawn with one material.
@@ -84,6 +89,15 @@ pub struct Primitive {
   /// The positions' bounds.
   min: Vec3,
   max: Vec3,
+  /// Its morph targets, which a mesh's weights blend in ([morphed]).
+  targets: []MorphTarget = [],
+}
+
+/// One morph target: offsets added to a primitive's positions and normals, three floats a
+/// vertex, each scaled by the target's weight. Either may be empty, for none.
+pub struct MorphTarget {
+  positions: []f32,
+  normals: []f32,
 }
 
 /// glTF's primitive modes.
@@ -271,6 +285,8 @@ pub struct Node {
   matrix: Maybe<Mat4>,
   /// Into [Model.lights], -1 for none: the light sits at the node's origin, shining down its -Z.
   light: i64 = -1,
+  /// Its mesh's morph weights, where the node sets its own; empty to take the mesh's.
+  weights: []f32 = [],
 }
 
 /// What kind of light a [Light] is: one shining one way everywhere (the sun), or from a point in

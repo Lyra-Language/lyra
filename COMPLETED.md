@@ -95,8 +95,17 @@ a `--shot` for it.
   screen was checked by giving the pawns an index of refraction of 1, which makes them all but
   vanish, the board's lines running straight through; Metal and Vulkan draw the same pawns, and
   a frame with nothing transmissive is still one pass, byte for byte the frame before.
-- **Not read yet**: morph targets and cameras are passed over; KTX2 and WebP images, points and
-  lines are left out with a note the viewer prints. None is refused.
+- **Morph targets** (12/06), for "The AnimatedMorphCube example doesn't animate": its weights
+  channel was read and applied to nothing. A primitive's targets and a mesh's or node's weights
+  are now read, a `Pose` carries each node's weights, and the binding blends them **on the CPU**
+  rather than in `mesh.vert`: a target count per mesh would need its offsets in a storage
+  buffer and a loop per vertex, where a viewer's morphing meshes are small. Each node gets its
+  own GPU copy of a morphed mesh, rewritten per frame with the buffer cycled, since nodes may
+  share a mesh and weigh it apart. Checked against the samples' screenshots: AnimatedMorphCube
+  flattens and wedges, MorphPrimitivesTest's default weights raise both primitives, and
+  MorphStressTest's bars wave. Framing still uses the rest bounds.
+- **Not read yet**: cameras are passed over; KTX2 and WebP images, points and lines are left
+  out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
 

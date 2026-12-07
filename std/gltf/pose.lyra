@@ -2,13 +2,15 @@ module std.gltf
 
 import std.math.{ Vec3, Quat, Mat4, from_trs }
 
-/// Each node's translation, rotation and scale at a moment, and each material: the file's,
-/// with a clip's channels over them.
+/// Each node's translation, rotation, scale and morph weights at a moment, and each material:
+/// the file's, with a clip's channels over them.
 pub struct Pose {
   translations: []Vec3,
   rotations: []Quat,
   scales: []Vec3,
   materials: []Material,
+  /// Each node's morph weights: its own, else its mesh's; empty for none.
+  weights: [][]f32,
 }
 
 impl Pose {
@@ -23,12 +25,22 @@ impl Model {
     var t: []Vec3 = []
     var r: []Quat = []
     var s: []Vec3 = []
+    var w: [][]f32 = []
     for n in self.nodes {
       t.push(n.translation)
       r.push(n.rotation)
       s.push(n.scale)
+      if n.weights.len() > 0 || n.mesh < 0 || n.mesh >= self.meshes.len() {
+        w.push(n.weights)
+      } else { w.push(self.meshes[n.mesh].weights) }
     }
-    Pose { translations: t, rotations: r, scales: s, materials: self.materials }
+    Pose {
+      translations: t,
+      rotations: r,
+      scales: s,
+      materials: self.materials,
+      weights: w
+    }
   }
 
   /// The rest pose with clip `clip` applied at `time` seconds (held at its ends; a looping
@@ -55,6 +67,16 @@ impl Model {
             z: v[2],
             w: v[3]
           }.normalized()
+        },
+        Weights => {
+          // As many floats a key as the node's mesh has targets.
+          let per = match c.interpolation {
+            CubicSpline => 3,
+            _ => 1,
+          }
+          if c.times.len() > 0 {
+            pose.weights[c.node] = sample(c, time, c.values.len() / (c.times.len() * per))
+          }
         },
         _ => {},
       }
@@ -191,6 +213,36 @@ pub let skin_point = pure (p: Primitive, v: i64, joints: []Mat4) -> Vec3 => {
     total += w
   }
   if total > 0.0 { sum.scaled(1.0 / total) } else { pos }
+}
+
+/// `p` with its morph targets blended in by `weights` (a [Pose]'s for its node): each target's
+/// position and normal offsets scaled by its weight and added. A missing weight is 0; a
+/// primitive with no targets, or weights all 0, is returned as it is.
+pub let morphed = pure (p: Primitive, weights: []f32) -> Primitive => {
+  var any = false
+  for k in 0..<p.targets.len() {
+    if k < weights.len() && weights[k].abs() > 0.0 { any = true }
+  }
+  if !any { return p }
+  var positions: []f32 = []
+  for v in p.positions { positions.push(v) }
+  var normals: []f32 = []
+  for v in p.normals { normals.push(v) }
+  for k in 0..<p.targets.len() {
+    let w = if k < weights.len() { weights[k] } else { 0.0 }
+    if w.abs() <= 0.0 { continue }
+    let t = p.targets[k]
+    if t.positions.len() == positions.len() {
+      for i in 0..<positions.len() { positions[i] += t.positions[i] * w }
+    }
+    if t.normals.len() == normals.len() {
+      for i in 0..<normals.len() { normals[i] += t.normals[i] * w }
+    }
+  }
+  var out = p
+  out.positions = positions
+  out.normals = normals
+  out
 }
 
 // Material `m` with channel `c`'s property set to its value at `time`.
