@@ -153,6 +153,17 @@ a `--shot` for it.
   dispersing gem; the other gem is pixel for pixel the old one. The screenshot is Babylon's,
   whose refraction magnifies the checker more than screen-space transmission does — not
   matched.
+- **Bloom** (12/07), for "the more emissive logo has a glow in the CompareEmissiveStrength
+  screenshot": the emissive strength was read and applied, but the frame was tone-mapped and
+  clamped in `mesh.frag`, so strength 3 was the same flat colour as strength 1, a little
+  brighter. Each draw now writes its emission past 1 into a second target, which is blurred
+  down and up a chain of half-size levels and added to the frame, as Babylon's (and Unreal's)
+  bloom does. **Only emission glows**, not a highlight past white: the frames compared with
+  the raylib reference, and every model whose materials can't glow, are byte for byte the old
+  ones (DamagedHelmet, ABeautifulGame, AnisotropyDiscTest, CompareDispersion, Fox, lit both
+  ways). The glow is sized by the frame (halved down to about 48 pixels wide) so it spreads as
+  far on a large window; four levels and strength 0.8 at 800 × 600 match the screenshot's
+  halo. Metal and Vulkan draw the same glow.
 - **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

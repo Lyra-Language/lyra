@@ -809,6 +809,15 @@ ones (glTF's `BLEND`) furthest first with depth not written.
 - **Its shaders are compiled by `tools/shaders.sh`** with `bindings/gpu`'s, into its own
   `shaders.h` (§ `bindings/gpu/`): the script compiles every `bindings/*/shaders/`, and
   `TestShaders_HeaderIsCurrent` checks each.
+- **Light past white blooms.** Each draw writes a second target beside its colour, the glow:
+  its emission over 1 by its brightest channel, hue kept (RGBA16F, multisampled and resolved
+  as the colour is). In a frame where some material's emissive factor times strength passes
+  1, `bloom` halves the glow down to a level about `BLOOM_SMALLEST` (48) pixels wide —
+  Jimenez's 13-tap filter — adds each level back onto the one above through a tent, and
+  `composite.frag` adds the result (`BLOOM_STRENGTH`) to the frame in `final`, which is shown
+  and kept. A pixel no glow reaches is copied bit for bit, and a frame nothing can glow in
+  skips all of it, so every other frame is what it was. Only emission blooms, not a bright
+  highlight — the frames compared against the raylib reference do not move.
 - **Four pipelines**: blended or not, back faces culled or not (glTF's `doubleSided`);
   counter-clockwise front faces, depth `LESS_OR_EQUAL` into D32 (else D24, D16). 4× MSAA where
   the swapchain format allows it, resolved and blitted (`LYRA_GPU3D_NOMSAA` turns it off).

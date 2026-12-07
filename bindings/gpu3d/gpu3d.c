@@ -7,6 +7,11 @@
 // A frame draws into a multisampled target with a depth buffer, resolves it into `scene`, and
 // copies that to the swapchain (and back to the CPU while frames are kept, for a test). A frame
 // lit by an environment map (`lyra_gpu3d_environment`) draws it behind the model first.
+//
+// Beside the colour, every draw writes its glow (mesh.frag's second target): the emission past
+// what the screen shows. In a frame where some material can glow — its emissive factor times
+// strength over 1 — the glow is blurred down a chain of smaller levels and back up (bloom) and
+// added to the frame in `final`; any other frame is `scene` as before, bit for bit.
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdbool.h>
@@ -38,6 +43,14 @@ enum { SLOTS = 5, UNITS = 9, SAMPLERS = 16 };
 // A material float: its flags (mesh.frag's `extra.w`), to which a transmissive draw adds 4; its
 // thickness, which the draw's scale multiplies.
 enum { MATERIAL_FLAGS = 55, MATERIAL_THICKNESS = 56 };
+// A material's emissive colour (three floats) and its strength.
+enum { MATERIAL_EMISSIVE = 48 };
+// The glow's format, linear and past 1; how many levels the bloom halves it through, at most —
+// it stops before one narrower than BLOOM_SMALLEST, so the glow spreads as far across any size
+// of frame — and how strongly it is added back.
+static const SDL_GPUTextureFormat GLOW_FORMAT = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+enum { BLOOM_LEVELS = 8, BLOOM_SMALLEST = 48 };
+static const float BLOOM_STRENGTH = 0.8f;
 
 struct Mesh {
     SDL_GPUBuffer *vertices, *indices;
@@ -86,6 +99,11 @@ typedef struct LyraGpu3d {
     Uint32 env_levels;
     float sh[SH_FLOATS];
     SDL_GPUGraphicsPipeline *sky;
+    // The glow (multisampled where the frame is, and resolved), the bloom's levels (half the
+    // frame's size, a quarter, …), and the frame with its bloom added; the passes making them.
+    SDL_GPUTexture *glow_color, *glow, *bloom[BLOOM_LEVELS], *final;
+    int bloom_count;
+    SDL_GPUGraphicsPipeline *bloom_down, *bloom_up, *composite;
     int width, height;
     bool keep;
     uint32_t *kept;
@@ -132,7 +150,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
         { .location = 6, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 18 * 4 },
         { .location = 7, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 22 * 4 },
     };
-    SDL_GPUColorTargetDescription target = {
+    SDL_GPUColorTargetDescription targets[2] = { {
         .format = g->format,
         .blend_state = {
             .enable_blend = blend,
@@ -143,7 +161,10 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
             .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
             .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
         },
-    };
+    } };
+    // The glow, blended as the colour is.
+    targets[1] = targets[0];
+    targets[1].format = GLOW_FORMAT;
     SDL_GPUGraphicsPipelineCreateInfo info = {
         .vertex_shader = vs,
         .fragment_shader = fs,
@@ -164,7 +185,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
             .enable_depth_write = !blend,
         },
         .target_info = {
-            .color_target_descriptions = &target, .num_color_targets = 1,
+            .color_target_descriptions = targets, .num_color_targets = 2,
             .depth_stencil_format = g->depth_format, .has_depth_stencil_target = true,
         },
     };
@@ -172,12 +193,22 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
 }
 
 // A pipeline drawing one triangle over the whole target (env.vert), into `format` at `samples`,
-// depth neither tested nor written where the pass has a depth target.
+// depth neither tested nor written where the pass has a depth target. `glow`: a second target,
+// the glow, as the model's passes have; `add`: added onto what the target holds.
 static SDL_GPUGraphicsPipeline *fullscreen_pipeline(LyraGpu3d *g, SDL_GPUShader *fs, SDL_GPUTextureFormat format,
-                                                    SDL_GPUSampleCount samples, bool depth) {
+                                                    SDL_GPUSampleCount samples, bool depth, bool glow, bool add) {
     SDL_GPUShader *vs = shader(g, &env_vert, SDL_GPU_SHADERSTAGE_VERTEX);
     if (!vs) return NULL;
-    SDL_GPUColorTargetDescription target = { .format = format };
+    SDL_GPUColorTargetDescription targets[2] = { { .format = format }, { .format = GLOW_FORMAT } };
+    if (add) {
+        targets[0].blend_state = (SDL_GPUColorTargetBlendState){
+            .enable_blend = true,
+            .src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE, .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+            .color_blend_op = SDL_GPU_BLENDOP_ADD,
+            .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE, .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO,
+            .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
+        };
+    }
     SDL_GPUGraphicsPipelineCreateInfo info = {
         .vertex_shader = vs,
         .fragment_shader = fs,
@@ -186,7 +217,7 @@ static SDL_GPUGraphicsPipeline *fullscreen_pipeline(LyraGpu3d *g, SDL_GPUShader 
         .multisample_state = { .sample_count = samples },
         .depth_stencil_state = { .compare_op = SDL_GPU_COMPAREOP_ALWAYS },
         .target_info = {
-            .color_target_descriptions = &target, .num_color_targets = 1,
+            .color_target_descriptions = targets, .num_color_targets = glow ? 2 : 1,
             .depth_stencil_format = g->depth_format, .has_depth_stencil_target = depth,
         },
     };
@@ -303,7 +334,8 @@ LyraGpu3d *lyra_gpu3d_create(SDL_Window *window) {
     g->window = window;
     g->format = SDL_GetGPUSwapchainTextureFormat(device, window);
     g->depth_format = depth_format(device);
-    g->samples = SDL_GPUTextureSupportsSampleCount(device, g->format, SDL_GPU_SAMPLECOUNT_4)
+    g->samples = SDL_GPUTextureSupportsSampleCount(device, g->format, SDL_GPU_SAMPLECOUNT_4) &&
+                         SDL_GPUTextureSupportsSampleCount(device, GLOW_FORMAT, SDL_GPU_SAMPLECOUNT_4)
         ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_1;
     if (getenv("LYRA_GPU3D_NOMSAA")) g->samples = SDL_GPU_SAMPLECOUNT_1;
     SDL_GPUShader *vs = shader(g, &mesh_vert, SDL_GPU_SHADERSTAGE_VERTEX);
@@ -334,9 +366,19 @@ LyraGpu3d *lyra_gpu3d_create(SDL_Window *window) {
     g->env_sampler = sampler_for(g, 9729, 9987, 10497, 33071);
     SDL_GPUShader *sky = shader(g, &sky_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
     if (sky) {
-        g->sky = fullscreen_pipeline(g, sky, g->format, g->samples, true);
+        g->sky = fullscreen_pipeline(g, sky, g->format, g->samples, true, true, false);
         SDL_ReleaseGPUShader(device, sky);
     }
+    SDL_GPUShader *down = shader(g, &bloom_down_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    SDL_GPUShader *up = shader(g, &bloom_up_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    SDL_GPUShader *composite = shader(g, &composite_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    if (down) g->bloom_down = fullscreen_pipeline(g, down, GLOW_FORMAT, SDL_GPU_SAMPLECOUNT_1, false, false, false);
+    if (up) g->bloom_up = fullscreen_pipeline(g, up, GLOW_FORMAT, SDL_GPU_SAMPLECOUNT_1, false, false, true);
+    if (composite)
+        g->composite = fullscreen_pipeline(g, composite, g->format, SDL_GPU_SAMPLECOUNT_1, false, false, false);
+    if (down) SDL_ReleaseGPUShader(device, down);
+    if (up) SDL_ReleaseGPUShader(device, up);
+    if (composite) SDL_ReleaseGPUShader(device, composite);
     return g;
 }
 
@@ -345,7 +387,12 @@ static void release_targets(LyraGpu3d *g) {
     if (g->depth) SDL_ReleaseGPUTexture(g->device, g->depth);
     if (g->scene) SDL_ReleaseGPUTexture(g->device, g->scene);
     if (g->behind) SDL_ReleaseGPUTexture(g->device, g->behind);
-    g->color = g->depth = g->scene = g->behind = NULL;
+    if (g->glow_color) SDL_ReleaseGPUTexture(g->device, g->glow_color);
+    if (g->glow) SDL_ReleaseGPUTexture(g->device, g->glow);
+    if (g->final) SDL_ReleaseGPUTexture(g->device, g->final);
+    for (int i = 0; i < g->bloom_count; i++) SDL_ReleaseGPUTexture(g->device, g->bloom[i]);
+    g->color = g->depth = g->scene = g->behind = g->glow_color = g->glow = g->final = NULL;
+    g->bloom_count = 0;
 }
 
 void lyra_gpu3d_destroy(LyraGpu3d *g) {
@@ -363,6 +410,9 @@ void lyra_gpu3d_destroy(LyraGpu3d *g) {
     if (g->flat) SDL_ReleaseGPUTexture(g->device, g->flat);
     if (g->env) SDL_ReleaseGPUTexture(g->device, g->env);
     if (g->sky) SDL_ReleaseGPUGraphicsPipeline(g->device, g->sky);
+    if (g->bloom_down) SDL_ReleaseGPUGraphicsPipeline(g->device, g->bloom_down);
+    if (g->bloom_up) SDL_ReleaseGPUGraphicsPipeline(g->device, g->bloom_up);
+    if (g->composite) SDL_ReleaseGPUGraphicsPipeline(g->device, g->composite);
     if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
     for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(g->device, g->pipelines[i]);
     SDL_ReleaseWindowFromGPUDevice(g->device, g->window);
@@ -535,7 +585,7 @@ bool lyra_gpu3d_environment(LyraGpu3d *g, const float *rgb, int64_t w, int64_t h
     einfo.num_levels = ENV_LEVELS < source_levels ? ENV_LEVELS : source_levels;
     SDL_GPUTexture *env = SDL_CreateGPUTexture(g->device, &einfo);
     SDL_GPUShader *fs = shader(g, &prefilter_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
-    SDL_GPUGraphicsPipeline *prefilter = fs ? fullscreen_pipeline(g, fs, format, SDL_GPU_SAMPLECOUNT_1, false) : NULL;
+    SDL_GPUGraphicsPipeline *prefilter = fs ? fullscreen_pipeline(g, fs, format, SDL_GPU_SAMPLECOUNT_1, false, false, false) : NULL;
     if (fs) SDL_ReleaseGPUShader(g->device, fs);
     Uint32 size = (Uint32)(w * h * 8);
     SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size };
@@ -592,14 +642,19 @@ bool lyra_gpu3d_environment(LyraGpu3d *g, const float *rgb, int64_t w, int64_t h
     return true;
 }
 
-static SDL_GPUTexture *target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
-                              SDL_GPUSampleCount samples) {
+static SDL_GPUTexture *sized_target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
+                                    SDL_GPUSampleCount samples, int w, int h) {
     SDL_GPUTextureCreateInfo info = {
         .type = SDL_GPU_TEXTURETYPE_2D, .format = format, .usage = usage,
-        .width = (Uint32)g->width, .height = (Uint32)g->height, .layer_count_or_depth = 1, .num_levels = 1,
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = 1,
         .sample_count = samples,
     };
     return SDL_CreateGPUTexture(g->device, &info);
+}
+
+static SDL_GPUTexture *target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
+                              SDL_GPUSampleCount samples) {
+    return sized_target(g, format, usage, samples, g->width, g->height);
 }
 
 static void ensure_targets(LyraGpu3d *g, int w, int h) {
@@ -612,6 +667,16 @@ static void ensure_targets(LyraGpu3d *g, int w, int h) {
     if (g->samples != SDL_GPU_SAMPLECOUNT_1)
         g->color = target(g, g->format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, g->samples);
     g->depth = target(g, g->depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, g->samples);
+    SDL_GPUTextureUsageFlags drawn = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    g->glow = target(g, GLOW_FORMAT, drawn, SDL_GPU_SAMPLECOUNT_1);
+    if (g->samples != SDL_GPU_SAMPLECOUNT_1)
+        g->glow_color = target(g, GLOW_FORMAT, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, g->samples);
+    g->final = target(g, g->format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, SDL_GPU_SAMPLECOUNT_1);
+    while (g->bloom_count < BLOOM_LEVELS && (w >> (g->bloom_count + 1)) >= BLOOM_SMALLEST &&
+           (h >> (g->bloom_count + 1)) >= 4) {
+        int k = g->bloom_count + 1;
+        g->bloom[g->bloom_count++] = sized_target(g, GLOW_FORMAT, drawn, SDL_GPU_SAMPLECOUNT_1, w >> k, h >> k);
+    }
     Uint32 levels = 1;
     for (int side = w > h ? w : h; side > 1; side /= 2) levels++;
     SDL_GPUTextureCreateInfo info = {
@@ -633,6 +698,50 @@ static bool ensure_joints(LyraGpu3d *g, Uint32 bytes) {
     g->joints = SDL_CreateGPUBuffer(g->device, &info);
     g->joint_bytes = g->joints ? size : 0;
     return g->joints != NULL;
+}
+
+// One of the bloom's passes: `source` (`sw` × `sh`) read through `pipeline` into `target` (`tw` ×
+// `th`), added to what it holds where `add`.
+static void bloom_pass(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipeline,
+                       SDL_GPUTexture *source, int sw, int sh, SDL_GPUTexture *target, int tw, int th, bool add) {
+    SDL_GPUColorTargetInfo color = {
+        .texture = target,
+        .load_op = add ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_DONT_CARE,
+        .store_op = SDL_GPU_STOREOP_STORE,
+    };
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    float texel[4] = { 1.0f / (float)sw, 1.0f / (float)sh, 1.0f / (float)tw, 1.0f / (float)th };
+    SDL_PushGPUFragmentUniformData(cmd, 0, texel, sizeof texel);
+    SDL_GPUTextureSamplerBinding b = { source, g->clamped };
+    SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
+}
+
+// The glow blurred and added to `scene` in `final`: halved down the bloom's levels, each a
+// filtered copy of the one above, then added back up, each level onto the one above it
+// through a tent, so the first holds every level's spread; that, at its strength, over the frame.
+static void bloom(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, int w, int h) {
+    for (int i = 0; i < g->bloom_count; i++) {
+        SDL_GPUTexture *source = i == 0 ? g->glow : g->bloom[i - 1];
+        int sw = i == 0 ? w : w >> i, sh = i == 0 ? h : h >> i;
+        bloom_pass(g, cmd, g->bloom_down, source, sw, sh, g->bloom[i], w >> (i + 1), h >> (i + 1), false);
+    }
+    for (int i = g->bloom_count - 2; i >= 0; i--)
+        bloom_pass(g, cmd, g->bloom_up, g->bloom[i + 1], w >> (i + 2), h >> (i + 2), g->bloom[i], w >> (i + 1),
+                   h >> (i + 1), true);
+    SDL_GPUColorTargetInfo color = {
+        .texture = g->final, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+    };
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, NULL);
+    SDL_BindGPUGraphicsPipeline(pass, g->composite);
+    float info[4] = { 1.0f / (float)w, 1.0f / (float)h, BLOOM_STRENGTH, 0.0f };
+    SDL_PushGPUFragmentUniformData(cmd, 0, info, sizeof info);
+    SDL_GPUTextureSamplerBinding b[2] = { { g->scene, g->clamped }, { g->bloom[0], g->clamped } };
+    SDL_BindGPUFragmentSamplers(pass, 0, b, 2);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(pass);
 }
 
 // A frame: cleared to `clear` (RGBA, 0–1), the camera `camera` (view 16, projection 16, eye 3),
@@ -684,6 +793,19 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
                          : SDL_GPU_STOREOP_STORE,
         .resolve_texture = msaa ? g->scene : NULL,
     };
+    // The glow beside it, cleared to none, resolved and kept as the colour is.
+    SDL_GPUColorTargetInfo colors[2] = { color, color };
+    colors[1].texture = msaa ? g->glow_color : g->glow;
+    colors[1].clear_color = (SDL_FColor){ 0.0f, 0.0f, 0.0f, 0.0f };
+    colors[1].resolve_texture = msaa ? g->glow : NULL;
+    // Whether any material gives more light than the screen shows, and so glows.
+    bool glows = false;
+    for (int64_t k = 0; k < count; k++) {
+        const float *e = draws + k * DRAW_FLOATS + 32 + MATERIAL_EMISSIVE;
+        float peak = fmaxf(e[0], fmaxf(e[1], e[2]));
+        if (peak * e[3] > 1.0f) glows = true;
+    }
+    glows = glows && g->glow && g->final && g->bloom_count > 0 && g->bloom_down && g->bloom_up && g->composite;
     SDL_GPUDepthStencilTargetInfo depth = {
         .texture = g->depth, .clear_depth = 1.0f,
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = transmits ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE,
@@ -710,7 +832,7 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
     frame_info[17] = (float)sh;
     frame_info[18] = (float)g->behind_levels;
     frame_info[19] = 0.0f;
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, colors, 2, &depth);
     SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
     SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
     SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
@@ -750,11 +872,13 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
             };
             SDL_BlitGPUTexture(cmd, &copy);
             SDL_GenerateMipmapsForGPUTexture(cmd, g->behind);
-            color.load_op = SDL_GPU_LOADOP_LOAD;
-            color.store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+            for (int t = 0; t < 2; t++) {
+                colors[t].load_op = SDL_GPU_LOADOP_LOAD;
+                colors[t].store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+            }
             depth.load_op = SDL_GPU_LOADOP_LOAD;
             depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
-            pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+            pass = SDL_BeginGPURenderPass(cmd, colors, 2, &depth);
             SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
             SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
             SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
@@ -815,8 +939,13 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
         SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
     }
     SDL_EndGPURenderPass(pass);
+    SDL_GPUTexture *shown = g->scene;
+    if (glows) {
+        bloom(g, cmd, (int)sw, (int)sh);
+        shown = g->final;
+    }
     SDL_GPUBlitInfo blit = {
-        .source = { .texture = g->scene, .w = sw, .h = sh },
+        .source = { .texture = shown, .w = sw, .h = sh },
         .destination = { .texture = swapchain, .w = sw, .h = sh },
         .load_op = SDL_GPU_LOADOP_DONT_CARE,
         .filter = SDL_GPU_FILTER_NEAREST,
@@ -827,7 +956,7 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
     SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
     SDL_GPUTransferBuffer *down = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
     SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTextureRegion src = { .texture = g->scene, .w = sw, .h = sh, .d = 1 };
+    SDL_GPUTextureRegion src = { .texture = shown, .w = sw, .h = sh, .d = 1 };
     SDL_GPUTextureTransferInfo dst = { .transfer_buffer = down, .pixels_per_row = sw };
     SDL_DownloadFromGPUTexture(copy, &src, &dst);
     SDL_EndGPUCopyPass(copy);

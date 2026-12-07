@@ -118,6 +118,9 @@ layout(location = 4) in vec4 v_color;
 // The file's tangent in the world and the bitangent's sign; all zero where it gives none.
 layout(location = 5) in vec4 v_tangent;
 layout(location = 0) out vec4 out_color;
+// The glow: the light an emissive surface gives past what the screen can show (its emission
+// over 1, by its brightest channel, hue kept), for gpu3d.c's bloom to spread round it.
+layout(location = 1) out vec4 out_glow;
 
 const float PI = ENV_PI;
 const vec3 KEY_DIR = vec3(-0.45, 0.8, 0.55);
@@ -489,6 +492,7 @@ void main() {
   float mode = m.params.z;
   if (mode > 0.5 && mode < 1.5 && base.a < m.params.w) discard;
   int flags = int(m.extra.w + 0.5);
+  out_glow = vec4(0.0);
   if ((flags & 2) != 0) {
     out_color = vec4(pow(clamp(base.rgb, 0.0, 1.0), vec3(1.0 / 2.2)), mode < 0.5 ? 1.0 : base.a);
     return;
@@ -635,4 +639,6 @@ void main() {
     alpha = mix(alpha, 0.2 + 0.8 * edge, transmission);
   }
   out_color = vec4(pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2)), alpha);
+  float peak = max(emission.r, max(emission.g, emission.b));
+  if (peak > 1.0) out_glow = vec4(emission * ((peak - 1.0) / peak), alpha);
 }

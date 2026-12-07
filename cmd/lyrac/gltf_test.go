@@ -595,9 +595,15 @@ func gltfFixture() ([]byte, map[string]any) {
 
 // fixtureGLB is gltfFixture's model as a GLB, with image after the geometry in its buffer.
 func fixtureGLB(image []byte) []byte {
+	return fixtureGLBWith(image, func(map[string]any) {})
+}
+
+// fixtureGLBWith is fixtureGLB with change made to its document first.
+func fixtureGLBWith(image []byte, change func(map[string]any)) []byte {
 	bin, doc := gltfFixture()
 	glbBin := append(append([]byte{}, bin...), image...)
 	return makeGLB(gltfWith(doc, func(d map[string]any) {
+		change(d)
 		d["buffers"] = []any{map[string]any{"byteLength": len(glbBin)}}
 		d["bufferViews"] = append(d["bufferViews"].([]any), map[string]any{"buffer": 0, "byteOffset": len(bin), "byteLength": len(image)})
 		d["images"] = []any{map[string]any{"bufferView": len(d["bufferViews"].([]any)) - 1, "mimeType": "image/png"}}
@@ -635,7 +641,9 @@ func makeGLB(doc, bin []byte) []byte {
 // examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
 // clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
 // view: the reference's background at the corners, the model in the middle; and lit by an
-// environment map, which is drawn behind it; and through the file's own camera. Skipped where SDL
+// environment map, which is drawn behind it; and through the file's own camera. Its material
+// glows (emissive (1, 0.5, 0) at strength 4): the bloom lights background round the model
+// that, at strength 1, is the background. Skipped where SDL
 // finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
 func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	t.Parallel()
@@ -794,5 +802,39 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 		if c := rgbAt(litFrame, p[0], p[1]); c[0] <= c[2]+40 {
 			t.Errorf("the bottom corner %v is %v, not the environment's red", p, c)
 		}
+	}
+
+	// At emissive strength 1 nothing is brighter than the screen shows, so nothing glows: the
+	// pixels that are background then and not in the first shot are the bloom's.
+	dim := filepath.Join(dir, "dim.glb")
+	if err := os.WriteFile(dim, fixtureGLBWith([]byte("not a PNG"), func(d map[string]any) {
+		ext := d["materials"].([]any)[0].(map[string]any)["extensions"].(map[string]any)
+		ext["KHR_materials_emissive_strength"] = map[string]any{"emissiveStrength": 1}
+	}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlit := filepath.Join(dir, "unglowing.png")
+	if printed, err := command(t, bin, "--shot", unlit, dim).CombinedOutput(); err != nil {
+		t.Fatalf("--shot at strength 1: %v\n%s", err, printed)
+	}
+	u, err := os.Open(unlit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	unglowing, err := png.Decode(u)
+	if err != nil {
+		t.Fatalf("the shot at strength 1 is not a PNG: %v", err)
+	}
+	glowing := 0
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 800; x++ {
+			if near(rgbAt(unglowing, x, y), background, 1) && !near(rgbAt(frame, x, y), background, 3) {
+				glowing++
+			}
+		}
+	}
+	if glowing < 500 {
+		t.Errorf("only %d background pixels round the glowing model are lit by its bloom", glowing)
 	}
 }
