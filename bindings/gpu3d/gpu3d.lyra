@@ -7,7 +7,7 @@ module bindings.gpu3d
 //!
 //! **The lighting is the reference viewer's** (`examples/raylib/gltf_viewer.lyra`): a key and a
 //! fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens, normal
-//! mapping by a per-pixel tangent frame, emission and clearcoat; and transmission refracting the
+//! mapping by the file's tangents (or, without them, a per-pixel tangent frame), emission and clearcoat; and transmission refracting the
 //! frame the opaque draws made, through a volume ([TRANSMIT]). **Or an environment map's**
 //! ([environment]): image-based lighting, its diffuse light from nine spherical harmonics and
 //! its specular from levels prefiltered for GGX, the environment drawn behind the model.
@@ -21,8 +21,10 @@ import std.ffi.{ cstring_len }
 /// A device, its pipelines, meshes and textures, drawing into one window.
 pub type Gpu3d = ^u8
 
-/// Floats a vertex: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
-pub const VERTEX_FLOATS: i64 = 22
+/// Floats a vertex: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4, and the
+/// tangent 4 (xyz and the bitangent's sign; all zero where the file gives none, the frame then
+/// rebuilt per pixel from the texture coordinates).
+pub const VERTEX_FLOATS: i64 = 26
 
 /// Floats a draw: the model matrix (16), the normal matrix (16), then the material (196) —
 /// base colour 4; five texture slots (base, metallic-roughness, normal, occlusion, emissive) of

@@ -130,6 +130,14 @@ a `--shot` for it.
   are byte for byte the old ones, on Metal and on Vulkan, where the environment draws the same.
   The backdrop reads level 0 because level 1 (roughness 0.2) already spreads a bright window
   over half the room — GGX's long tail, right for a reflection and wrong for a background.
+- **The file's tangents** (12/06), for AnisotropyRotationTest: `std.gltf` read `TANGENT` but
+  the binding dropped it, deriving every frame from the texture coordinates — right for most
+  files, wrong for that test, whose tangents are tilted 30° on purpose and untilted by the
+  material's rotation, so its rotated meshes streaked diagonally. A vertex is now 26 floats,
+  the tangent last (zero where there is none, which keeps the derived frame). Models without
+  tangents (DamagedHelmet, Fox, ClearCoatCarPaint) are byte for byte unchanged; those with them
+  moved most at seams, where a derived frame bends. NormalTangentMirrorTest lights every
+  mirrored sphere as its geometry sphere, on Metal and Vulkan.
 - **Not read yet**: cameras are passed over; KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

@@ -18,8 +18,9 @@
 
 static const float PI_F = 3.14159265f;
 
-// What one vertex holds: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
-enum { VERTEX_FLOATS = 22 };
+// What one vertex holds: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4,
+// tangent 4 (zero where the file gives none).
+enum { VERTEX_FLOATS = 26 };
 // One draw's floats: model matrix 16, normal matrix 16, material 196 (mesh.frag's block but the eye).
 enum { DRAW_FLOATS = 228, MATERIAL_FLOATS = 196, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
 // mesh.frag's `Lights`: the file's lights as the Lyra side gives them, then the environment's
@@ -121,7 +122,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
     SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = VERTEX_FLOATS * sizeof(float), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
     };
-    SDL_GPUVertexAttribute attrs[7] = {
+    SDL_GPUVertexAttribute attrs[8] = {
         { .location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 0 },
         { .location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 3 * 4 },
         { .location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = 6 * 4 },
@@ -129,6 +130,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
         { .location = 4, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 10 * 4 },
         { .location = 5, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 14 * 4 },
         { .location = 6, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 18 * 4 },
+        { .location = 7, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 22 * 4 },
     };
     SDL_GPUColorTargetDescription target = {
         .format = g->format,
@@ -147,7 +149,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
         .fragment_shader = fs,
         .vertex_input_state = {
             .vertex_buffer_descriptions = &buffer, .num_vertex_buffers = 1,
-            .vertex_attributes = attrs, .num_vertex_attributes = 7,
+            .vertex_attributes = attrs, .num_vertex_attributes = 8,
         },
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {

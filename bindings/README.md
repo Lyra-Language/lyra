@@ -748,8 +748,8 @@ gradient stops) in one storage buffer, and commands (`DRAW` a run from a texture
 ## `bindings/gpu3d/`
 
 Meshes drawn lit over SDL3's GPU API, in C (`gpu3d.c`): what `examples/gpu3d/viewer.lyra`
-draws a `std.gltf` model with. The C half keeps vertex buffers (`VERTEX_FLOATS`, 22 a vertex:
-position, normal, two uv sets, colour, joints, weights) and textures on the device and draws
+draws a `std.gltf` model with. The C half keeps vertex buffers (`VERTEX_FLOATS`, 26 a vertex:
+position, normal, two uv sets, colour, joints, weights, tangent) and textures on the device and draws
 a frame it is handed: a camera (`CAMERA_FLOATS`), draws of `DRAW_FLOATS` (model and normal
 matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint), and every
 skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upload` decodes a
@@ -759,7 +759,7 @@ ones (glTF's `BLEND`) furthest first with depth not written.
 
 - **The lighting is `examples/raylib/gltf_viewer.lyra`'s**, ported to `shaders/mesh.frag`: a
   key and a fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens,
-  normal maps by a per-pixel tangent frame, emission, clearcoat, luminance tone mapping. The viewer's `--shot` and the reference's draw the same frame
+  normal maps by a per-pixel tangent frame (or the file's tangents, below), emission, clearcoat, luminance tone mapping. The viewer's `--shot` and the reference's draw the same frame
   (COMPLETED.md 12/04). **Or a file's own lights alone**: `draw_model`'s `FileLights` passes
   `KHR_lights_punctual`'s placed lights (`LIGHT_FLOATS`, at most `MAX_LIGHTS`) as `mesh.frag`'s
   second uniform block, falling off as the glTF sample viewer has them, a point or spot light's
@@ -796,6 +796,13 @@ ones (glTF's `BLEND`) furthest first with depth not written.
   samplers (after the five core slots, before the refraction's copy and the environment:
   SDL_GPU's sixteen), and
   each slot names its unit, -1 for none.
+- **A file's tangents are used where it gives them** (`TANGENT`, for a map reading the first
+  texture coordinates): the normal map's, the anisotropy's and the clearcoat normal map's
+  frame, the bitangent the normal's cross product with the tangent times its sign (flipped by a
+  mirroring model matrix). Without them — a zero tangent in the vertex — the frame is rebuilt
+  per pixel from the texture coordinates, as the raylib reference does, so a model with
+  tangents no longer draws byte for byte the reference's frame; one without still does.
+  AnisotropyRotationTest's tilted tangents need it; NormalTangentMirrorTest checks the signs.
 - **Its shaders are compiled by `tools/shaders.sh`** with `bindings/gpu`'s, into its own
   `shaders.h` (§ `bindings/gpu/`): the script compiles every `bindings/*/shaders/`, and
   `TestShaders_HeaderIsCurrent` checks each.

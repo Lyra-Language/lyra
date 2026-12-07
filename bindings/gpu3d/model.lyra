@@ -40,7 +40,7 @@ pub struct Uploaded {
 
 /// `model`'s primitives and textures put on the GPU: images decoded (PNG by `std.png`, JPEG by
 /// `bindings.jpeg`), each primitive's attributes interleaved into [VERTEX_FLOATS] a vertex —
-/// a missing attribute its neutral value (white for a colour, zero weights).
+/// a missing attribute its neutral value (white for a colour, zero weights, a zero tangent).
 pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
   var notes: []string = []
   var images: []Maybe<(i64, i64, []u8)> = []
@@ -472,6 +472,7 @@ let interleaved = pure (p: Primitive) -> []f32 => {
   let uv1 = p.uv1.len() == n * 2
   let colors = p.colors.len() == n * 4
   let skin = p.joints.len() == n * 4 && p.weights.len() == n * 4
+  let tangents = normals && p.tangents.len() == n * 4
   for v in 0..<n {
     let o = v * VERTEX_FLOATS
     out[o] = p.positions[v * 3]
@@ -496,6 +497,10 @@ let interleaved = pure (p: Primitive) -> []f32 => {
         out[o + 14 + c] = f32(p.joints[v * 4 + c])
         out[o + 18 + c] = p.weights[v * 4 + c]
       }
+    }
+    // A tangent's sign is ±1; zeros say there is none, and the shader rebuilds the frame.
+    if tangents {
+      for c in 0..<4 { out[o + 22 + c] = p.tangents[v * 4 + c] }
     }
   }
   out

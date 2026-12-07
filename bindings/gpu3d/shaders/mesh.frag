@@ -115,6 +115,8 @@ layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec2 v_uv0;
 layout(location = 3) in vec2 v_uv1;
 layout(location = 4) in vec4 v_color;
+// The file's tangent in the world and the bitangent's sign; all zero where it gives none.
+layout(location = 5) in vec4 v_tangent;
 layout(location = 0) out vec4 out_color;
 
 const float PI = ENV_PI;
@@ -164,7 +166,7 @@ vec4 ext_texel(int slot) {
 }
 
 // The tangent frame rebuilt per pixel from the derivatives of the position and `uv`
-// (Schüler's cotangent frame), so no tangents are needed; false where they are degenerate.
+// (Schüler's cotangent frame), for vertices without tangents; false where degenerate.
 bool cotangent_frame(vec3 n, vec3 p, vec2 uv, out mat3 frame) {
   vec3 dp1 = dFdx(p);
   vec3 dp2 = dFdy(p);
@@ -182,11 +184,35 @@ bool cotangent_frame(vec3 n, vec3 p, vec2 uv, out mat3 frame) {
   return true;
 }
 
-// The normal map's normal in the tangent frame rebuilt per pixel from the derivatives of the
-// position and the map's UVs (Schüler's cotangent frame), so no tangents are needed.
-vec3 perturb_normal(vec3 n, vec3 p, vec2 uv, float strength) {
+// The tangent frame the file's tangents give about `n` (the bitangent the normal's cross product
+// with the tangent, times its sign, as glTF has it; a back face's both turned round, as its
+// normal is), the tangent made square to `n`; false where the vertices have none.
+bool vertex_frame(vec3 n, out mat3 frame) {
+  frame = mat3(1.0);
+  if (abs(v_tangent.w) < 0.5 || dot(v_tangent.xyz, v_tangent.xyz) < 1e-12) return false;
+  vec3 t = normalize(v_tangent.xyz);
+  vec3 b = cross(normalize(v_normal), t) * sign(v_tangent.w);
+  if (!gl_FrontFacing) {
+    t = -t;
+    b = -b;
+  }
+  t = t - n * dot(n, t);
+  if (dot(t, t) < 1e-12) return false;
+  t = normalize(t);
+  b = normalize(b - n * dot(n, b));
+  frame = mat3(t, b, n);
+  return true;
+}
+
+// The normal map's normal in the file's tangent frame where it has tangents and the map reads
+// the first texture coordinates they were made for (`tangents`), else in the tangent frame
+// rebuilt per pixel from the derivatives of the position and the map's UVs (Schüler's
+// cotangent frame).
+vec3 perturb_normal(vec3 n, vec3 p, vec2 uv, float strength, bool tangents) {
   vec3 t_n = texture(normal_map, uv).xyz * 2.0 - 1.0;
   t_n.xy *= strength;
+  mat3 given;
+  if (tangents && vertex_frame(n, given)) return normalize(given * t_n);
   vec3 dp1 = dFdx(p);
   vec3 dp2 = dFdy(p);
   vec2 duv1 = dFdx(uv);
@@ -473,7 +499,7 @@ void main() {
     ng = normalize(v_normal);
     if (!gl_FrontFacing) ng = -ng;
   }
-  vec3 n = perturb_normal(ng, v_position, slot_uv(2), m.slots[5].z);
+  vec3 n = perturb_normal(ng, v_position, slot_uv(2), m.slots[5].z, m.slots[4].x < 0.5);
   vec3 f0 = mix(vec3(0.04), albedo, metallic);
   float diffuse = 1.0 - transmission;
   bool extended = (flags & EXTENDED) != 0;
@@ -503,7 +529,8 @@ void main() {
     float r = m.dielectric.z;
     dir = vec2(cos(r) * dir.x - sin(r) * dir.y, sin(r) * dir.x + cos(r) * dir.y);
     mat3 frame;
-    if (cotangent_frame(n, v_position, slot_uv(2), frame) && length(dir) > 1e-4) {
+    bool framed = (m.slots[4].x < 0.5 && vertex_frame(n, frame)) || cotangent_frame(n, v_position, slot_uv(2), frame);
+    if (framed && length(dir) > 1e-4) {
       x_t = normalize(frame[0] * dir.x + frame[1] * dir.y);
       x_t = normalize(x_t - n * dot(n, x_t));
       x_b = normalize(cross(n, x_t));
@@ -540,7 +567,9 @@ void main() {
       vec3 t_n = ext_texel(CLEARCOAT_NORMAL_SLOT).xyz * 2.0 - 1.0;
       t_n.xy *= m.ext_slots[CLEARCOAT_NORMAL_SLOT * 2 + 1].z;
       mat3 frame;
-      if (cotangent_frame(ng, v_position, uv, frame)) ncc = normalize(frame * t_n);
+      bool framed = (m.ext_slots[CLEARCOAT_NORMAL_SLOT * 2].x < 0.5 && vertex_frame(ng, frame))
+        || cotangent_frame(ng, v_position, uv, frame);
+      if (framed) ncc = normalize(frame * t_n);
     }
   }
   vec3 color = vec3(0.0);
