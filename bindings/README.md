@@ -767,13 +767,19 @@ ones (glTF's `BLEND`) furthest first with depth not written.
 - **Or an environment map** (`EnvironmentLight`, with the file's lights): image-based lighting,
   as the glTF sample viewer lights the screenshots the samples carry. `environment(g, w, h, rgb)`
   takes an equirectangular panorama of linear floats (`std.hdr` reads one; the viewer's default
-  is `examples/gpu3d/environment.hdr`, Poly Haven's Artist Workshop, CC0), works out its nine
+  is `examples/gpu3d/environment.hdr`, Poly Haven's San Giuseppe Bridge, CC0), works out its nine
   spherical harmonics on the CPU — the diffuse light, cosine-convolved, in `Lights.sh` — and
   prefilters it on the GPU (`env.vert`, `prefilter.frag`: GGX importance sampling, each sample
   read at the source's mip for its solid angle) into six half-float levels, roughness 0 to 1,
   `mesh.frag`'s specular reading the level for its roughness. `environment.glsl` holds the
   mapping all three share. A frame lit by it first draws it behind the model (`sky.frag`) from
-  level 0: a blurrier level spreads a bright window across the room, GGX's tail. The
+  level 0: a blurrier level spreads a bright window across the room, GGX's tail. **Its light
+  and backdrop are exposed** so its mean radiance is 1 — what the viewer's own key, fill and sky
+  give a white surface — worked out from the first harmonic when it is given (San Giuseppe
+  Bridge's mean is 0.78, the sun in it: +0.36 stops; the indoor Artist Workshop's was 0.39);
+  `exposure(g, stops)`
+  moves it from there and `environment_stops` says where it is, carried in `Frame.size.w` and
+  the sky's last float. The
   extensions' ambient terms read it through `ambient_light`/`glossy_light`, so they light by it
   too; the viewer's own lighting is byte for byte what it was.
 - **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the

@@ -98,6 +98,9 @@ typedef struct LyraGpu3d {
     SDL_GPUSampler *env_sampler;
     Uint32 env_levels;
     float sh[SH_FLOATS];
+    // The environment's exposure: its own (what brings its mean radiance to 1, the light the
+    // viewer's own key, fill and sky give a white surface), and the stops added to it.
+    float env_exposure, exposure_stops;
     SDL_GPUGraphicsPipeline *sky;
     // The glow (multisampled where the frame is, and resolved), the bloom's levels (half the
     // frame's size, a quarter, …), and the frame with its bloom added; the passes making them.
@@ -639,8 +642,17 @@ bool lyra_gpu3d_environment(LyraGpu3d *g, const float *rgb, int64_t w, int64_t h
     g->env = env;
     g->env_levels = einfo.num_levels;
     spherical_harmonics(rgb, (int)w, (int)h, g->sh);
+    // The first harmonic times its basis is the mean radiance over the sphere.
+    float mean = 0.282095f * (0.2126f * g->sh[0] + 0.7152f * g->sh[1] + 0.0722f * g->sh[2]);
+    g->env_exposure = mean > 0.0f ? fminf(fmaxf(1.0f / mean, 1.0f / 256.0f), 256.0f) : 1.0f;
     return true;
 }
+
+// The stops the environment's exposure is moved by, up (positive) or down, from its own.
+void lyra_gpu3d_exposure(LyraGpu3d *g, float stops) { g->exposure_stops = stops; }
+
+// The environment's own exposure, in stops: what brings its mean radiance to 1. 0 without one.
+float lyra_gpu3d_environment_stops(LyraGpu3d *g) { return g->env ? log2f(g->env_exposure) : 0.0f; }
 
 static SDL_GPUTexture *sized_target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
                                     SDL_GPUSampleCount samples, int w, int h) {
@@ -831,7 +843,9 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
     frame_info[16] = (float)sw;
     frame_info[17] = (float)sh;
     frame_info[18] = (float)g->behind_levels;
-    frame_info[19] = 0.0f;
+    // The environment's light, and the backdrop, scaled by its exposure.
+    float exposure = env_lit ? g->env_exposure * exp2f(g->exposure_stops) : 1.0f;
+    frame_info[19] = exposure;
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, colors, 2, &depth);
     SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
     SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
@@ -846,7 +860,7 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
         sky[16] = 1.0f / camera[16];
         sky[17] = 1.0f / camera[21];
         sky[18] = 0.0f;
-        sky[19] = 0.0f;
+        sky[19] = exposure;
         SDL_BindGPUGraphicsPipeline(pass, g->sky);
         SDL_PushGPUFragmentUniformData(cmd, 0, sky, sizeof sky);
         SDL_GPUTextureSamplerBinding b = { g->env, g->env_sampler };

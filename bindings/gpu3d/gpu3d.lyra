@@ -147,6 +147,17 @@ pub let environment = (g: Gpu3d, width: i64, height: i64, rgb: []f32) -> bool =>
   unsafe { lyra_gpu3d_environment(g, rgb.data(), width, height) }
 }
 
+/// The environment's light (and its backdrop) moved `stops` up or down from its own exposure,
+/// which brings its mean radiance to 1 — what the viewer's own lights give a white surface — so
+/// a dim room and a sunlit field light a model alike. 0 leaves it there.
+pub let exposure = (g: Gpu3d, stops: f32) -> void =>
+  unsafe { lyra_gpu3d_exposure(g, stops) }
+
+/// The environment's own exposure, in stops (log2 of what its light is multiplied by): 0
+/// without one.
+pub let environment_stops = (g: Gpu3d) -> f32 =>
+  unsafe { lyra_gpu3d_environment_stops(g) }
+
 /// Texture `id` let go; false where it is none.
 pub let release_texture = (g: Gpu3d, id: i64) -> bool =>
   unsafe { lyra_gpu3d_release_texture(g, id) }
@@ -235,6 +246,8 @@ unsafe extern lyra_gpu3d_frame: (
   joints: ^f32,
   joint_count: i64
 ) -> bool
+unsafe extern lyra_gpu3d_exposure: (g: Gpu3d, stops: f32) -> void
+unsafe extern lyra_gpu3d_environment_stops: (g: Gpu3d) -> f32
 unsafe extern lyra_gpu3d_keep_frames: (g: Gpu3d, keep: bool) -> void
 unsafe extern lyra_gpu3d_read: (
   g: Gpu3d,

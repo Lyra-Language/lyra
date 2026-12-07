@@ -29,6 +29,8 @@ bool lyra_gpu3d_frame(void *g, const float *clear, const float *camera, const fl
   (void)g; (void)clear; (void)camera; (void)lights; (void)draws; (void)ints; (void)count; (void)joints; (void)joint_count;
   return false;
 }
+void lyra_gpu3d_exposure(void *g, float stops) { (void)g; (void)stops; }
+float lyra_gpu3d_environment_stops(void *g) { (void)g; return 0.0f; }
 void lyra_gpu3d_keep_frames(void *g, bool keep) { (void)g; (void)keep; }
 bool lyra_gpu3d_read(void *g, uint32_t *out, int64_t cap, int64_t *w, int64_t *h) {
   (void)g; (void)out; (void)cap; (void)w; (void)h;

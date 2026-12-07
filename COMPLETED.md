@@ -184,6 +184,22 @@ a `--shot` for it.
   ways). The glow is sized by the frame (halved down to about 48 pixels wide) so it spreads as
   far on a large window; four levels and strength 0.8 at 800 × 600 match the screenshot's
   halo. Metal and Vulkan draw the same glow.
+- **The environment's exposure** (12/07), for "the models become quite dark" lit by it: the
+  light was right — a white diffuse surface took the panorama's mean radiance, as the
+  harmonics' lobe factors give it — but Artist Workshop is an indoor room whose mean is 0.39
+  (median 0.11; its windows hold the light), against about 1 from the viewer's own lights.
+  An environment is now exposed to a mean of 1 from its first harmonic, the backdrop with it,
+  and - and = (`--exposure` for a shot) move it half a stop at a time. A fixed scale for this
+  file would leave the next HDR wrong; matching the mean is a camera's metering, and keeps a
+  sunlit panorama from blowing out as this one stayed dim. `--exposure -1.354` gives the old
+  frame back within one value; the viewer's own lighting is unchanged.
+- **An outdoor environment** (12/07): Poly Haven's San Giuseppe Bridge (CC0, 2k) replaces
+  Artist Workshop as the viewer's default, being the Venice canal the samples' Babylon
+  screenshots reflect (CompareIridescence's spheres show its steps, bridge and buildings) —
+  so a shot lit by it is checked against a screenshot by eye, and a sunlit scene lights metals
+  with something to reflect. Venice Sunset, tried first by name, is a waterfront promenade.
+  Its sun peaks at 77 million, past a half float, so the upload clamps it to 65504; its mean
+  of 0.78 exposes it +0.36 stops.
 - **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

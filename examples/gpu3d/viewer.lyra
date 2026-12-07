@@ -7,14 +7,16 @@ module main
 //!   lyrac run examples/gpu3d/viewer.lyra -- --check path/to/model.glb
 //!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
 //!     [--yaw 30 --pitch 15 --zoom 1] [--forward 0 --right 0 --up 0]
-//!     [--own-lights | --env-lit] [--env path/to/environment.hdr] [--camera 0]
+//!     [--own-lights | --env-lit] [--env path/to/environment.hdr] [--exposure 1] [--camera 0]
 //!
 //! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
 //! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an animated model, the arrow keys
 //! step between its clips, L steps the lighting from the viewer's own to the file's lights
 //! alone (`KHR_lights_punctual`, where it has any) to an environment map (image-based lighting,
-//! with the file's lights) to none (each material shown unlit), C steps from the viewer's
+//! with the file's lights) to none (each material shown unlit), - and = take the environment's
+//! exposure down and up half a stop from its own (which brings its mean light to the viewer's
+//! lights'; `--exposure` is stops from there for a shot), C steps from the viewer's
 //! camera through the file's own (glTF's `cameras`, each where its node puts it, moving with an
 //! animated node) and back, and R resets the view. Through a file's camera the model is seen as
 //! the file placed it: turning, zooming and moving are the viewer's camera's. Drop another file on the window to open that
@@ -27,7 +29,7 @@ module main
 //! a PNG, which is how the two are compared.
 //!
 //! **The environment** is a Radiance HDR panorama, `--env`'s or [DEFAULT_ENVIRONMENT] (Poly
-//! Haven's Artist Workshop, CC0, at 1k), read by `std.hdr` and prefiltered on the GPU
+//! Haven's San Giuseppe Bridge, a Venice canal in sun, CC0, at 2k), read by `std.hdr` and prefiltered on the GPU
 //! (`bindings.gpu3d`'s `environment`); it is how the Khronos sample viewer, whose screenshots
 //! the sample models carry, lights them. `--env-lit` draws a shot by it.
 //!
@@ -59,6 +61,8 @@ import bindings.gpu3d.{
   file_camera,
   draw_model,
   environment,
+  exposure,
+  environment_stops,
   Lighting,
   ViewerLights,
   FileLights,
@@ -96,6 +100,8 @@ import bindings.sdl3.{
   KEY_R,
   KEY_L,
   KEY_C,
+  KEY_MINUS,
+  KEY_EQUALS,
   KEY_ESCAPE,
   BUTTON_LEFT,
   BUTTON_MIDDLE,
@@ -127,6 +133,9 @@ const FOVY_DEGREES: f32 = 45.0
 /// how much faster with Shift held.
 const MOVE_SPEED: f32 = 2.5
 const FAST: f32 = 3.0
+
+/// How far - and = move the environment's exposure, in stops.
+const EXPOSURE_STEP: f32 = 0.5
 
 /// The view `--shot` and `--check` draw: the reference's, 30° round and 15° down.
 const SHOT_YAW: f32 = 30.0
@@ -181,7 +190,17 @@ let main = () -> u8 => {
       let lighting = if has_flag(args, "--env-lit") {
         ENVIRONMENT
       } else if has_flag(args, "--own-lights") { FILE_LIGHTS } else { VIEWER_LIGHTS }
-      return run_shot(models[0], out, clip, time, lighting, environment_path(args), turn)
+      let stops = number_flag(args, "--exposure", 0.0)
+      return run_shot(
+        models[0],
+        out,
+        clip,
+        time,
+        lighting,
+        environment_path(args),
+        stops,
+        turn
+      )
     },
     None => {},
   }
@@ -315,6 +334,19 @@ let say_camera = (opened: Maybe<Opened>, through: i64) -> void => match opened {
   None => {},
 }
 
+/// The environment's exposure, a line: its own and the stops moved from it.
+let say_exposure = (g: Gpu3d, stops: f32, has_environment: bool) -> void => {
+  if !has_environment {
+    println("  no environment to expose")
+    return
+  }
+  let own = environment_stops(g)
+  println("  exposure ${signed(own + stops)} stops (its own ${signed(own)}, moved ${signed(stops)})")
+}
+
+/// `x` to two places, with its sign.
+let signed = pure (x: f32) -> string => if x < 0.0 { two(x) } else { "+${two(x)}" }
+
 /// The model at `clip`'s `time` (its rest pose for -1).
 let pose_at = pure (o: ref Opened, clip: i64, time: f32) -> Pose =>
   if clip < 0 { o.model.rest_pose() } else { o.model.posed(clip, time) }
@@ -432,6 +464,8 @@ struct Viewing {
   lighting: i64,
   /// The file's camera it is seen through, -1 for the viewer's own.
   camera: i64,
+  /// Stops the environment's exposure is moved by from its own.
+  stops: f32,
 }
 
 let fresh = pure () -> Viewing => Viewing {
@@ -448,6 +482,7 @@ let fresh = pure () -> Viewing => Viewing {
   time: 0.0,
   lighting: VIEWER_LIGHTS,
   camera: -1,
+  stops: 0.0,
 }
 
 let run_viewer = (paths: []string, environment_at: string) -> u8 => {
@@ -499,10 +534,12 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
               let clip = v.clip
               let lighting = v.lighting
               let through = v.camera
+              let stops = v.stops
               v = fresh()
               v.clip = clip
               v.lighting = lighting
               v.camera = through
+              v.stops = stops
             } else if k == KEY_L {
               v.lighting = next_lighting(v.lighting, has_lights(opened), has_environment)
               println(match v.lighting {
@@ -511,6 +548,10 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
                 2 => "lit by the environment (and the file's own lights)",
                 _ => "unlit",
               })
+            } else if k == KEY_MINUS || k == KEY_EQUALS {
+              v.stops += if k == KEY_EQUALS { EXPOSURE_STEP } else { -EXPOSURE_STEP }
+              exposure(g, v.stops)
+              say_exposure(g, v.stops, has_environment)
             } else if k == KEY_C {
               let n = camera_count(opened)
               if n == 0 {
@@ -736,6 +777,7 @@ let run_shot = (
   time: f32,
   lighting: i64,
   environment_at: string,
+  stops: f32,
   turn: Turn
 ) -> u8 => {
   match with_window((g: Gpu3d, window: Window) -> u8 => {
@@ -750,6 +792,7 @@ let run_shot = (
       println("${path} has no lights of its own")
     }
     if lighting == ENVIRONMENT && !load_environment(g, environment_at) { return 1 }
+    exposure(g, stops)
     match drawn(
       g,
       window,
@@ -1007,6 +1050,7 @@ const VALUED_FLAGS: []string = [
   "--right",
   "--up",
   "--env",
+  "--exposure",
   "--camera"
 ]
 

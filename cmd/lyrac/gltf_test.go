@@ -641,7 +641,8 @@ func makeGLB(doc, bin []byte) []byte {
 // examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
 // clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
 // view: the reference's background at the corners, the model in the middle; and lit by an
-// environment map, which is drawn behind it; and through the file's own camera. Its material
+// environment map, which is drawn behind it, and exposed two stops down; and through the
+// file's own camera. Its material
 // glows (emissive (1, 0.5, 0) at strength 4): the bloom lights background round the model
 // that, at strength 1, is the background. Skipped where SDL
 // finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
@@ -800,6 +801,23 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 		if c := rgbAt(litFrame, p[0], p[1]); c[0] <= c[2]+40 {
 			t.Errorf("the bottom corner %v is %v, not the environment's red", p, c)
 		}
+	}
+	// Two stops down from the environment's own exposure, its backdrop is darker.
+	darker := filepath.Join(dir, "darker.png")
+	if printed, err := command(t, bin, "--shot", darker, model, "--env-lit", "--env", env, "--exposure", "-2").CombinedOutput(); err != nil {
+		t.Fatalf("--shot --exposure: %v\n%s", err, printed)
+	}
+	k, err := os.Open(darker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	darkerFrame, err := png.Decode(k)
+	if err != nil {
+		t.Fatalf("the darker shot is not a PNG: %v", err)
+	}
+	if a, b := rgbAt(litFrame, 0, 0), rgbAt(darkerFrame, 0, 0); b[2]+20 > a[2] {
+		t.Errorf("two stops down, the top corner is %v, not darker than %v", b, a)
 	}
 
 	// At emissive strength 1 nothing is brighter than the screen shows, so nothing glows: the

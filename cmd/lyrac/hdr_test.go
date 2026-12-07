@@ -11,8 +11,8 @@ import (
 // std.hdr reads Radiance HDR files built here byte by byte: a narrow image's flat rows, a
 // wide one's run-length encoded rows (runs and literal stretches in every channel, a row
 // beginning with a literal run of one), and a header with comments and the format named — and
-// the viewer's own environment, Poly Haven's Artist Workshop, whose size and first pixel are
-// checked. A pixel is its mantissas times 2^(exponent - 136), so exponents from 126 make every
+// the viewer's own environment, Poly Haven's San Giuseppe Bridge, whose size and first pixel
+// are checked (the pixel as a separate decoder reads it). A pixel is its mantissas times 2^(exponent - 136), so exponents from 126 make every
 // value a whole number of 1024ths, which the program prints. XYZE pixels, another orientation,
 // the older run-length scheme, a row whose run overflows it, a file cut short and a file that
 // is no HDR at all are refused, each saying why.
@@ -114,7 +114,7 @@ func TestRun_HdrReadsFlatAndRunLengthRows(t *testing.T) {
 	// The viewer's environment: its size, and its first pixel as an image viewer reads it.
 	env := filepath.Join(root, "examples", "gpu3d", "environment.hdr")
 	files = append(files, env)
-	want = append(want, "1024x512 322 306 286")
+	want = append(want, "2048x1024 200 290 462")
 
 	refuse("xyze", []byte("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 1\n\x80\x80\x80\x80"), "32-bit_rle_xyze")
 	refuse("flipped", []byte("#?RADIANCE\n\n+Y 1 +X 1\n\x80\x80\x80\x80"), "only -Y height +X width")

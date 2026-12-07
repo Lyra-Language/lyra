@@ -104,7 +104,8 @@ layout(std140, set = 3, binding = 1) uniform Lights {
   vec4 sh[9];
 } lights;
 
-// The projection times the view, and (width, height, behind_map's levels, 0).
+// The projection times the view, and (width, height, behind_map's levels, the environment's
+// exposure: what its light is multiplied by).
 layout(std140, set = 3, binding = 2) uniform Frame {
   mat4 view_projection;
   vec4 size;
@@ -256,11 +257,11 @@ vec3 env_diffuse(vec3 n) {
          + lights.sh[4].rgb * (1.092548 * n.x * n.y) + lights.sh[5].rgb * (1.092548 * n.y * n.z)
          + lights.sh[6].rgb * (0.315392 * (3.0 * n.z * n.z - 1.0))
          + lights.sh[7].rgb * (1.092548 * n.x * n.z) + lights.sh[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
-  return max(e, vec3(0.0));
+  return max(e, vec3(0.0)) * frame.size.w;
 }
 
 vec3 env_glossy(vec3 d, float rough) {
-  return textureLod(env_map, equirect(d), rough * max(lights.info.w - 1.0, 0.0)).rgb;
+  return textureLod(env_map, equirect(d), rough * max(lights.info.w - 1.0, 0.0)).rgb * frame.size.w;
 }
 
 // The ambient light a surface facing `n` takes, and what it reflects along `d`: the sky's, or
