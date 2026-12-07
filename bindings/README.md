@@ -745,6 +745,47 @@ gradient stops) in one storage buffer, and commands (`DRAW` a run from a texture
 - `LYRA_UI_RENDERER=sdl` refuses the GPU; `LYRA_UI_NOVSYNC` presents without vsync where the
   window allows it (for measuring).
 
+## `bindings/gpu3d/`
+
+Meshes drawn lit over SDL3's GPU API, in C (`gpu3d.c`): what `examples/gpu3d/viewer.lyra`
+draws a `std.gltf` model with. The C half keeps vertex buffers (`VERTEX_FLOATS`, 22 a vertex:
+position, normal, two uv sets, colour, joints, weights) and textures on the device and draws
+a frame it is handed: a camera (`CAMERA_FLOATS`), draws of `DRAW_FLOATS` (model and normal
+matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint), and every
+skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upload` decodes a
+model's images (PNG by `std.png`, JPEG by `bindings.jpeg`) and interleaves its primitives;
+`draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
+ones (glTF's `BLEND`) furthest first with depth not written.
+
+- **The lighting is `examples/raylib/gltf_viewer.lyra`'s**, ported to `shaders/mesh.frag`: a
+  key and a fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens,
+  normal maps by a per-pixel tangent frame, emission, clearcoat, luminance tone mapping. The viewer's `--shot` and the reference's draw the same frame
+  (COMPLETED.md 12/04). **Or a file's own lights alone**: `draw_model`'s `own_lights` passes
+  `KHR_lights_punctual`'s placed lights (`LIGHT_FLOATS`, at most `MAX_LIGHTS`) as `mesh.frag`'s
+  second uniform block, falling off as the glTF sample viewer has them, a point or spot light's
+  intensity and range scaled with the framing's scale so it is as bright where it shines.
+- **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
+  glTF sample viewer and three.js do it, in screen space: at the first `TRANSMIT` draw the frame
+  ends its pass, copies what the opaque draws made into `behind` (mipmapped), and goes on over
+  it, loading colour and depth. A transmissive surface sends the view ray into the volume,
+  bent by its index of refraction and as long as its thickness (scaled by the draw's matrix),
+  and samples `behind` where it leaves on the screen, blurrier the rougher the surface, tinted
+  by the base colour and Beer's law. A frame with no transmissive draw is one pass, as before.
+  What it cannot show: one transmissive surface through another (each sees only the opaque
+  draws), and the thickness texture, which is not read.
+- **Its shaders are compiled by `tools/shaders.sh`** with `bindings/gpu`'s, into its own
+  `shaders.h` (§ `bindings/gpu/`): the script compiles every `bindings/*/shaders/`, and
+  `TestShaders_HeaderIsCurrent` checks each.
+- **Four pipelines**: blended or not, back faces culled or not (glTF's `doubleSided`);
+  counter-clockwise front faces, depth `LESS_OR_EQUAL` into D32 (else D24, D16). 4× MSAA where
+  the swapchain format allows it, resolved and blitted (`LYRA_GPU3D_NOMSAA` turns it off).
+- **A skinned mesh is placed by its joints alone**, as glTF says, its node's transform
+  ignored; a rigid one by its node's world matrix.
+- **Built by `bindings/gpu3d/build.sh`**, which `./build.sh` runs, into
+  `build/lib/liblyra-gpu3d.a` wherever SDL3 is; without it `gpu3d_stub.c`, whose `create`
+  answers `None`, as it does at run time on a machine with no Vulkan or Metal driver.
+- `keep_frames` and `read` give the last frame back, for tests.
+
 ## `bindings/wake/`
 
 File descriptors that wake an SDL program's event wait, for `ui.app`'s `Readable`: `watch(fds)
@@ -847,7 +888,10 @@ declared exactly as `bindings.sdl3` declares them. `brew install sdl3_image` (De
 libjpeg-turbo, because Homebrew's raylib is built without JPEG support. `decode_jpeg(bytes)
 -> Maybe<Jpeg>` answers RGBA pixels in a Lyra-owned array (baseline and progressive). An
 `Image` pointed at that buffer must **never** be `unload_image`d. Link `-lturbojpeg` (`brew
-install jpeg-turbo`, Debian `libturbojpeg0-dev`), found through `pkg: "libturbojpeg"`.
+install jpeg-turbo`, Debian `libturbojpeg0-dev`), found through `pkg: "libturbojpeg"`. **It
+calls TurboJPEG's version 2 API** (`tjInitDecompress`, `tjDecompressHeader3`,
+`tjDecompress2`), which libjpeg-turbo 3 keeps: Debian's and Ubuntu's packages are still 2.1,
+without the `tj3` functions.
 
 ## `bindings/harfbuzz.lyra` and `bindings/freetype.lyra`
 

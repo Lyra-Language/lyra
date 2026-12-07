@@ -1,0 +1,407 @@
+module std.gltf
+//! glTF 2.0 models: [read_gltf] reads a `.gltf` (its buffers and images beside it, or
+//! embedded as data URIs) or a `.glb` into a [Model] — meshes with their vertex data already
+//! decoded to plain arrays, materials, images as their encoded bytes, the node tree, skins and
+//! animation clips — and [posed], [world_matrices] and [joint_matrices] move it.
+//!
+//! ```
+//! import std.gltf.{ read_gltf, rest_pose, world_matrices }
+//!
+//! match read_gltf("Fox.glb") {
+//!   Ok(model) => {
+//!     let worlds = model.world_matrices(model.rest_pose())
+//!     println("${model.meshes.len()} meshes, ${model.animations.len()} clips")
+//!   },
+//!   Err(why) => println(why),
+//! }
+//! ```
+//!
+//! **What a GPU wants, not what the file says.** Every accessor is decoded once, on reading:
+//! whatever its component type, normalization, stride or sparse substitutions, a primitive's
+//! attributes are `[]f32` (three a position, two a texture coordinate, four a colour — a
+//! three-component colour gains alpha 1) and its indices `[]u32`, with a primitive written
+//! without indices given `0, 1, 2, …`. So a renderer uploads arrays, and nothing past this
+//! module knows glTF's binary layout.
+//!
+//! **Images stay encoded.** An image is its bytes and MIME type; decoding is the renderer's
+//! (`std.png` for PNG, `bindings.jpeg` for JPEG), since a viewer may want neither.
+//!
+//! **Not read yet**: morph targets (a primitive's `targets` and a mesh's `weights`), cameras,
+//! lights (`KHR_lights_punctual`) and Draco or meshopt compression — a model needing one of
+//! the compressions is refused, saying so.
+
+import std.math.{ Vec3, Quat, Mat4 }
+
+/// A glTF file, read.
+pub struct Model {
+  meshes: []Mesh,
+  materials: []Material,
+  textures: []Texture,
+  images: []Image,
+  samplers: []Sampler,
+  nodes: []Node,
+  scenes: []Scene,
+  /// The scene to show: the file's `scene`, else its first, else -1 for none (then every node
+  /// with no parent is a root, [roots]).
+  scene: i64,
+  skins: []Skin,
+  animations: []Animation,
+  /// `KHR_lights_punctual`'s lights, which nodes place ([Node.light]).
+  lights: []Light = [],
+}
+
+/// A mesh: its primitives, each drawn on its own with its own material.
+pub struct Mesh {
+  name: string,
+  primitives: []Primitive,
+}
+
+/// A run of geometry drawn with one material.
+pub struct Primitive {
+  /// glTF's topology: [TRIANGLES] (4) nearly always; points, lines and strips are kept as
+  /// read, for a renderer to skip or draw.
+  mode: i64,
+  /// Three floats a vertex.
+  positions: []f32,
+  /// Three a vertex, or empty where the file gave none — glTF then asks for flat shading.
+  normals: []f32,
+  /// Four a vertex (xyz and the bitangent's sign), or empty.
+  tangents: []f32,
+  /// Two a vertex, `TEXCOORD_0`; empty where there are none.
+  uv0: []f32,
+  /// Two a vertex, `TEXCOORD_1`; empty where there are none.
+  uv1: []f32,
+  /// Four a vertex, linear RGBA, `COLOR_0`; empty where there are none.
+  colors: []f32,
+  /// Four a vertex, `JOINTS_0`: indices into the skin's joints.
+  joints: []u32,
+  /// Four a vertex, `WEIGHTS_0`.
+  weights: []f32,
+  /// Three a triangle (for [TRIANGLES]).
+  indices: []u32,
+  /// Into [Model.materials], or -1 for glTF's default material.
+  material: i64,
+  /// The positions' bounds.
+  min: Vec3,
+  max: Vec3,
+}
+
+/// glTF's primitive modes.
+pub const POINTS: i64 = 0
+pub const LINES: i64 = 1
+pub const TRIANGLES: i64 = 4
+
+/// How a material's alpha is used.
+pub data AlphaMode = Opaque | Mask | Blend
+
+/// A material's use of a texture: which, which texture coordinates (0 or 1), and
+/// `KHR_texture_transform`'s offset, rotation (radians) and scale. `strength` is a normal
+/// texture's scale or an occlusion texture's strength, 1 elsewhere.
+pub struct TextureRef {
+  texture: i32,
+  uv_set: i32,
+  offset_x: f32,
+  offset_y: f32,
+  rotation: f32,
+  scale_x: f32,
+  scale_y: f32,
+  strength: f32,
+}
+
+/// No texture.
+pub let no_texture = pure noalloc () -> TextureRef => TextureRef {
+  texture: -1,
+  uv_set: 0,
+  offset_x: 0.0,
+  offset_y: 0.0,
+  rotation: 0.0,
+  scale_x: 1.0,
+  scale_y: 1.0,
+  strength: 1.0,
+}
+
+/// A material's texture slots, as [Material.texture_in] and the texture [Target]s number them.
+pub const BASE_COLOR_SLOT: i64 = 0
+pub const METALLIC_ROUGHNESS_SLOT: i64 = 1
+pub const NORMAL_SLOT: i64 = 2
+pub const OCCLUSION_SLOT: i64 = 3
+pub const EMISSIVE_SLOT: i64 = 4
+
+/// A metallic-roughness material, with the extensions a viewer can show cheaply.
+pub struct Material {
+  name: string,
+  /// Linear RGBA.
+  base_color: [4]f32,
+  base_color_texture: TextureRef,
+  metallic: f32,
+  roughness: f32,
+  /// Roughness in green, metalness in blue.
+  metallic_roughness_texture: TextureRef,
+  normal_texture: TextureRef,
+  occlusion_texture: TextureRef,
+  emissive: Vec3,
+  emissive_texture: TextureRef,
+  /// `KHR_materials_emissive_strength`, 1 without it.
+  emissive_strength: f32,
+  alpha_mode: AlphaMode,
+  alpha_cutoff: f32,
+  double_sided: bool,
+  /// `KHR_materials_unlit`: the base colour as it is, no lighting.
+  unlit: bool,
+  /// `KHR_materials_transmission`'s factor, 0 without it.
+  transmission: f32,
+  /// `KHR_materials_ior`'s index of refraction, 1.5 without it.
+  ior: f32,
+  /// `KHR_materials_volume`: how thick the volume is under the surface, in the mesh's own units
+  /// (0, without it, for a thin wall, which bends nothing); and the colour white light becomes
+  /// once it has gone `attenuation_distance` through it (0 for no attenuation, the default's
+  /// infinite distance).
+  thickness: f32,
+  attenuation_color: Vec3,
+  attenuation_distance: f32,
+  /// `KHR_materials_clearcoat`'s factor and roughness, 0 without it.
+  clearcoat: f32,
+  clearcoat_roughness: f32,
+}
+
+/// glTF's default material: white, fully metallic and rough, as the specification says.
+pub let default_material = pure () -> Material => Material {
+  name: "",
+  base_color: #[1.0, 1.0, 1.0, 1.0],
+  base_color_texture: no_texture(),
+  metallic: 1.0,
+  roughness: 1.0,
+  metallic_roughness_texture: no_texture(),
+  normal_texture: no_texture(),
+  occlusion_texture: no_texture(),
+  emissive: Vec3.zero(),
+  emissive_texture: no_texture(),
+  emissive_strength: 1.0,
+  alpha_mode: Opaque,
+  alpha_cutoff: 0.5,
+  double_sided: false,
+  unlit: false,
+  transmission: 0.0,
+  ior: 1.5,
+  thickness: 0.0,
+  attenuation_color: Vec3.splat(1.0),
+  attenuation_distance: 0.0,
+  clearcoat: 0.0,
+  clearcoat_roughness: 0.0,
+}
+
+impl Material {
+  /// The texture in `slot` ([BASE_COLOR_SLOT] and the rest), or none for another number.
+  pub let texture_in = pure (self: ref, slot: i64) -> TextureRef => match slot {
+    0 => self.base_color_texture,
+    1 => self.metallic_roughness_texture,
+    2 => self.normal_texture,
+    3 => self.occlusion_texture,
+    4 => self.emissive_texture,
+    _ => no_texture(),
+  }
+
+  /// The material with `t` in `slot`; itself for another number.
+  pub let with_texture = pure (self: ref, slot: i64, t: TextureRef) -> Material => {
+    var m = self
+    match slot {
+      0 => { m.base_color_texture = t },
+      1 => { m.metallic_roughness_texture = t },
+      2 => { m.normal_texture = t },
+      3 => { m.occlusion_texture = t },
+      4 => { m.emissive_texture = t },
+      _ => {},
+    }
+    m
+  }
+}
+
+/// An image and how it is sampled.
+pub struct Texture {
+  /// Into [Model.images], -1 for none (an image only an extension names, such as WebP).
+  image: i64,
+  /// Into [Model.samplers], -1 for the default (linear, repeating).
+  sampler: i64,
+}
+
+/// An image, still encoded.
+pub struct Image {
+  name: string,
+  /// `image/png` or `image/jpeg` (glTF's two), or another an extension allows; taken from the
+  /// file name where the file gives none.
+  mime: string,
+  bytes: []u8,
+}
+
+/// How a texture is sampled, in glTF's (OpenGL's) codes; 0 where the file leaves it to the
+/// renderer.
+pub struct Sampler {
+  mag_filter: i64,
+  min_filter: i64,
+  wrap_s: i64,
+  wrap_t: i64,
+}
+
+/// glTF's sampler codes.
+pub const NEAREST: i64 = 9728
+pub const LINEAR: i64 = 9729
+pub const NEAREST_MIPMAP_NEAREST: i64 = 9984
+pub const LINEAR_MIPMAP_NEAREST: i64 = 9985
+pub const NEAREST_MIPMAP_LINEAR: i64 = 9986
+pub const LINEAR_MIPMAP_LINEAR: i64 = 9987
+pub const CLAMP_TO_EDGE: i64 = 33071
+pub const MIRRORED_REPEAT: i64 = 33648
+pub const REPEAT: i64 = 10497
+
+/// A node of the scene tree: a transform, and what hangs from it.
+pub struct Node {
+  name: string,
+  children: []i64,
+  /// The node this is a child of, -1 for a root.
+  parent: i64,
+  /// Into [Model.meshes], -1 for none.
+  mesh: i64,
+  /// Into [Model.skins], -1 for none: the mesh is drawn by its skin's joints.
+  skin: i64,
+  translation: Vec3,
+  rotation: Quat,
+  scale: Vec3,
+  /// A node written as a matrix rather than translation, rotation and scale. glTF allows no
+  /// animation of one, so it stands as written.
+  matrix: Maybe<Mat4>,
+  /// Into [Model.lights], -1 for none: the light sits at the node's origin, shining down its -Z.
+  light: i64 = -1,
+}
+
+/// What kind of light a [Light] is: one shining one way everywhere (the sun), or from a point in
+/// every direction, or from a point in a cone.
+pub data LightKind = Directional | Point | Spot
+
+/// A `KHR_lights_punctual` light. Its `intensity` is in lux for a [Directional] light and in
+/// candela for the others, whose light falls off with the square of the distance — within
+/// `range`, where one is given (0 for none).
+pub struct Light {
+  name: string,
+  kind: LightKind,
+  /// Linear RGB.
+  color: Vec3,
+  intensity: f32,
+  range: f32,
+  /// A spot's cone, in radians from its axis: full inside `inner_cone`, none past `outer_cone`.
+  inner_cone: f32,
+  outer_cone: f32,
+}
+
+/// A light where its node is: its `position` and the unit `direction` it shines, in the world
+/// the node's matrix puts it in.
+pub struct PlacedLight {
+  light: Light,
+  position: Vec3,
+  direction: Vec3,
+}
+
+/// A scene: the roots of what it shows.
+pub struct Scene {
+  name: string,
+  nodes: []i64,
+}
+
+/// A skeleton: the nodes that are its joints and, for each, the inverse of its world
+/// transform when the mesh was bound to it.
+pub struct Skin {
+  name: string,
+  joints: []i64,
+  inverse_binds: []Mat4,
+}
+
+/// What a channel moves: a node's translation, rotation, scale or morph weights; or, through
+/// `KHR_animation_pointer`, a property of a material — a texture slot's `KHR_texture_transform`
+/// (the slot numbered as [BASE_COLOR_SLOT] and the rest), or a factor. [Unread] is a pointer to
+/// anything else: kept, so a clip's length is right, and applied to nothing.
+pub data Target =
+  Translation
+  | Rotation
+  | Scale
+  | Weights
+  | TextureOffset(i64)
+  | TextureRotation(i64)
+  | TextureScale(i64)
+  | BaseColorFactor
+  | EmissiveFactor
+  | MetallicFactor
+  | RoughnessFactor
+  | EmissiveStrength
+  | Unread
+
+/// How a channel goes between its keys.
+pub data Interpolation = Linear | Step | CubicSpline
+
+/// One property of one node or material over time: its keys' times in seconds and values —
+/// as many floats a key as the property has (three for a translation, four for a rotation, two
+/// for a texture's offset); for [CubicSpline], each key's in tangent, value and out tangent in
+/// turn.
+pub struct Channel {
+  /// The node it moves, or -1.
+  node: i64,
+  /// The material it changes, or -1.
+  material: i64,
+  target: Target,
+  /// A `KHR_animation_pointer` channel's pointer, as written (`/materials/2/emissiveFactor`);
+  /// empty for a plain channel.
+  pointer: string,
+  interpolation: Interpolation,
+  times: []f32,
+  values: []f32,
+}
+
+/// An animation clip.
+pub struct Animation {
+  name: string,
+  channels: []Channel,
+  /// Its last key's time, in seconds.
+  duration: f32,
+}
+
+impl Model {
+  /// The nodes the shown scene starts from: its roots, or every parentless node where the
+  /// file has no scene.
+  pub let roots = pure (self) -> []i64 => {
+    if self.scene >= 0 && self.scene < self.scenes.len() { return self.scenes[self.scene].nodes }
+    var out: []i64 = []
+    for i in 0..<self.nodes.len() {
+      if self.nodes[i].parent < 0 { out.push(i) }
+    }
+    out
+  }
+
+  /// Every node the shown scene reaches, parents before children.
+  pub let shown_nodes = pure (self) -> []i64 => {
+    var out: []i64 = []
+    var stack: []i64 = []
+    let starts = self.roots()
+    var k = starts.len() - 1
+    while k >= 0 {
+      stack.push(starts[k])
+      k -= 1
+    }
+    var seen: []bool = [false; self.nodes.len()]
+    while stack.len() > 0 {
+      let n = stack[stack.len() - 1]
+      stack = stack.slice(0, stack.len() - 1)
+      if n < 0 || n >= self.nodes.len() || seen[n] { continue }
+      seen[n] = true
+      out.push(n)
+      let children = self.nodes[n].children
+      var c = children.len() - 1
+      while c >= 0 {
+        stack.push(children[c])
+        c -= 1
+      }
+    }
+    out
+  }
+
+  /// Material `i`, or glTF's default for -1 or one the file lacks.
+  pub let material_at = pure (self, i: i64) -> Material =>
+    if i >= 0 && i < self.materials.len() { self.materials[i] } else { default_material() }
+}

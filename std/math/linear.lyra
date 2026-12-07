@@ -1,0 +1,426 @@
+module std.math
+//! Vectors, quaternions and 4×4 matrices for 3D: [Vec3], [Quat] and [Mat4], in `f32`, the
+//! width a GPU takes.
+//!
+//! ```
+//! import std.math.{ Vec3, Mat4, perspective, look_at, from_trs, Quat }
+//!
+//! let model = from_trs(Vec3 { x: 0.0, y: 1.0, z: 0.0 }, Quat.identity(), Vec3.splat(2.0))
+//! let view = look_at(Vec3 { x: 0.0, y: 1.0, z: 5.0 }, Vec3.zero(), Vec3.up())
+//! let clip = perspective(0.8, 16.0 / 9.0, 0.1, 100.0) * view * model
+//! ```
+//!
+//! **A matrix is column-major and multiplies on the left**, as glTF and GLSL have it:
+//! `m[col * 4 + row]`, and `a * b` applies `b` first, so `projection * view * model` takes a
+//! point from the model to the screen. **The coordinate system is right-handed, y up**, and
+//! [perspective] maps depth to 0–1 (Vulkan, Metal and Direct3D clip space, which SDL's GPU API
+//! uses everywhere), the camera looking down -z.
+
+/// A point or a direction in 3D.
+pub struct Vec3 {
+  x: f32,
+  y: f32,
+  z: f32,
+}
+
+/// A rotation, `x i + y j + z k + w` — unit length for a rotation, as glTF stores them.
+pub struct Quat {
+  x: f32,
+  y: f32,
+  z: f32,
+  w: f32,
+}
+
+/// A 4×4 matrix, column-major: `m[col * 4 + row]`, the order glTF writes and a GPU reads.
+pub struct Mat4 {
+  m: [16]f32,
+}
+
+impl Add for Vec3 {
+  (_+_) = pure (self, o) => Vec3 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+}
+
+impl Sub for Vec3 {
+  (_-_) = pure (self, o) => Vec3 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+}
+
+/// The product `self * o`: `o` applied first, then `self`.
+impl Mul for Mat4 {
+  (_*_) = pure (self, o) => {
+    var r: [16]f32 = #[0.0; 16]
+    for c in 0..<4 {
+      for row in 0..<4 {
+        var s: f32 = 0.0
+        for k in 0..<4 { s += self.m[k * 4 + row] * o.m[c * 4 + k] }
+        r[c * 4 + row] = s
+      }
+    }
+    Mat4 { m: r }
+  }
+}
+
+/// The Hamilton product `self * o`: the rotation `o`, then `self`.
+impl Mul for Quat {
+  (_*_) = pure (self, o) => Quat {
+    x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+    y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+    z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+    w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+  }
+}
+
+impl Vec3 {
+  /// (0, 0, 0).
+  pub let zero = pure noalloc () -> Vec3 => Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+  /// `v` on every axis.
+  pub let splat = pure noalloc (v: f32) -> Vec3 => Vec3 { x: v, y: v, z: v }
+
+  /// (0, 1, 0): up, in glTF's frame.
+  pub let up = pure noalloc () -> Vec3 => Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+  /// Every axis times `s`.
+  pub let scaled = pure noalloc (self, s: f32) -> Vec3 =>
+    Vec3 { x: self.x * s, y: self.y * s, z: self.z * s }
+
+  /// Axis by axis, `self` times `o`.
+  pub let times = pure noalloc (self, o: Vec3) -> Vec3 =>
+    Vec3 { x: self.x * o.x, y: self.y * o.y, z: self.z * o.z }
+
+  pub let dot = pure noalloc (self, o: Vec3) -> f32 =>
+    self.x * o.x + self.y * o.y + self.z * o.z
+
+  pub let cross = pure noalloc (self, o: Vec3) -> Vec3 => Vec3 {
+    x: self.y * o.z - self.z * o.y,
+    y: self.z * o.x - self.x * o.z,
+    z: self.x * o.y - self.y * o.x,
+  }
+
+  pub let length = pure noalloc (self) -> f32 => self.dot(self).sqrt()
+
+  /// The same direction at length 1; zero stays zero.
+  pub let normalized = pure noalloc (self) -> Vec3 => {
+    let l = self.length()
+    if l > 0.0 { self.scaled(1.0 / l) } else { self }
+  }
+
+  /// The smaller of each axis.
+  pub let min_each = pure noalloc (self, o: Vec3) -> Vec3 => Vec3 {
+    x: if o.x < self.x { o.x } else { self.x },
+    y: if o.y < self.y { o.y } else { self.y },
+    z: if o.z < self.z { o.z } else { self.z },
+  }
+
+  /// The larger of each axis.
+  pub let max_each = pure noalloc (self, o: Vec3) -> Vec3 => Vec3 {
+    x: if o.x > self.x { o.x } else { self.x },
+    y: if o.y > self.y { o.y } else { self.y },
+    z: if o.z > self.z { o.z } else { self.z },
+  }
+
+  /// `self` to `o` by `t`: `self` at 0, `o` at 1.
+  pub let lerp = pure noalloc (self, o: Vec3, t: f32) -> Vec3 =>
+    self + (o - self).scaled(t)
+}
+
+impl Quat {
+  /// No rotation.
+  pub let identity = pure noalloc () -> Quat => Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+  /// `angle` radians about `axis` (any length but zero), right-handed.
+  pub let about = pure noalloc (axis: Vec3, angle: f32) -> Quat => {
+    let a = axis.normalized().scaled((angle / 2.0).sin())
+    Quat { x: a.x, y: a.y, z: a.z, w: (angle / 2.0).cos() }
+  }
+
+  pub let dot = pure noalloc (self, o: Quat) -> f32 =>
+    self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
+
+  /// At length 1, for a rotation; zero answers no rotation.
+  pub let normalized = pure noalloc (self) -> Quat => {
+    let l = self.dot(self).sqrt()
+    if l > 0.0 {
+      Quat { x: self.x / l, y: self.y / l, z: self.z / l, w: self.w / l }
+    } else {
+      Quat.identity()
+    }
+  }
+
+  /// The rotation part way from `self` to `o` by `t`, the short way round — glTF's linear
+  /// interpolation of a rotation.
+  pub let slerp = pure noalloc (self, o: Quat, t: f32) -> Quat => {
+    var d = self.dot(o)
+    var b = o
+    if d < 0.0 {
+      d = -d
+      b = Quat { x: -o.x, y: -o.y, z: -o.z, w: -o.w }
+    }
+    if d > 0.9995 {
+      // Nearly the same rotation: a straight line, normalized, has no division by sin ≈ 0.
+      return Quat {
+        x: self.x + (b.x - self.x) * t,
+        y: self.y + (b.y - self.y) * t,
+        z: self.z + (b.z - self.z) * t,
+        w: self.w + (b.w - self.w) * t,
+      }.normalized()
+    }
+    let theta = d.acos()
+    let s = theta.sin()
+    let wa = ((1.0 - t) * theta).sin() / s
+    let wb = (t * theta).sin() / s
+    Quat {
+      x: self.x * wa + b.x * wb,
+      y: self.y * wa + b.y * wb,
+      z: self.z * wa + b.z * wb,
+      w: self.w * wa + b.w * wb,
+    }
+  }
+
+  /// `v` turned by this rotation.
+  pub let rotate = pure noalloc (self, v: Vec3) -> Vec3 => {
+    let u = Vec3 { x: self.x, y: self.y, z: self.z }
+    let t = u.cross(v).scaled(2.0)
+    v + t.scaled(self.w) + u.cross(t)
+  }
+
+  /// The rotation as a matrix.
+  pub let matrix = pure noalloc (self) -> Mat4 =>
+    from_trs(Vec3.zero(), self, Vec3.splat(1.0))
+}
+
+impl Mat4 {
+  /// The matrix doing nothing.
+  pub let identity = pure noalloc () -> Mat4 => {
+    var m: [16]f32 = #[0.0; 16]
+    m[0] = 1.0
+    m[5] = 1.0
+    m[10] = 1.0
+    m[15] = 1.0
+    Mat4 { m: m }
+  }
+
+  /// The element at `row`, `col`.
+  pub let at = pure noalloc (self, row: i64, col: i64) -> f32 => self.m[col * 4 + row]
+
+  /// A point moved by this matrix (w = 1, divided through by the w it comes out with, unless 0).
+  pub let point = pure noalloc (self, v: Vec3) -> Vec3 => {
+    let m = self.m
+    let x = m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12]
+    let y = m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13]
+    let z = m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14]
+    let w = m[3] * v.x + m[7] * v.y + m[11] * v.z + m[15]
+    if w > 0.0 || w < 0.0 {
+      Vec3 { x: x / w, y: y / w, z: z / w }
+    } else { Vec3 { x: x, y: y, z: z } }
+  }
+
+  /// A direction turned and scaled by this matrix, not moved (w = 0).
+  pub let direction = pure noalloc (self, v: Vec3) -> Vec3 => {
+    let m = self.m
+    Vec3 {
+      x: m[0] * v.x + m[4] * v.y + m[8] * v.z,
+      y: m[1] * v.x + m[5] * v.y + m[9] * v.z,
+      z: m[2] * v.x + m[6] * v.y + m[10] * v.z,
+    }
+  }
+
+  /// Rows and columns swapped.
+  pub let transposed = pure noalloc (self) -> Mat4 => {
+    var r: [16]f32 = #[0.0; 16]
+    for c in 0..<4 {
+      for row in 0..<4 { r[row * 4 + c] = self.m[c * 4 + row] }
+    }
+    Mat4 { m: r }
+  }
+
+  /// The determinant.
+  pub let determinant = pure noalloc (self) -> f32 => {
+    let c = cofactors(self.m)
+    self.m[0] * c[0] + self.m[1] * c[4] + self.m[2] * c[8] + self.m[3] * c[12]
+  }
+
+  /// The inverse, or the identity for a matrix with none (a determinant of 0).
+  pub let inverse = pure noalloc (self) -> Mat4 => {
+    let c = cofactors(self.m)
+    let d = self.m[0] * c[0] + self.m[1] * c[4] + self.m[2] * c[8] + self.m[3] * c[12]
+    if !(d > 0.0 || d < 0.0) { return Mat4.identity() }
+    var r: [16]f32 = #[0.0; 16]
+    for i in 0..<16 { r[i] = c[i] / d }
+    Mat4 { m: r }
+  }
+
+  /// The matrix for turning normals: the inverse's transpose, so a scale stretched one way
+  /// keeps a surface's normal across it.
+  pub let normal_matrix = pure noalloc (self) -> Mat4 => self.inverse().transposed()
+
+  /// The translation, the rotation and the scale this matrix makes, glTF's TRS — exact for a
+  /// matrix made of them; a sheared one has none, and gets the nearest.
+  pub let decomposed = pure noalloc (self) -> (Vec3, Quat, Vec3) => {
+    let m = self.m
+    let t = Vec3 { x: m[12], y: m[13], z: m[14] }
+    var sx = Vec3 { x: m[0], y: m[1], z: m[2] }.length()
+    let sy = Vec3 { x: m[4], y: m[5], z: m[6] }.length()
+    let sz = Vec3 { x: m[8], y: m[9], z: m[10] }.length()
+    if self.determinant() < 0.0 { sx = -sx }
+    let ix = if sx > 0.0 || sx < 0.0 { 1.0 / sx } else { 0.0 }
+    let iy = if sy > 0.0 || sy < 0.0 { 1.0 / sy } else { 0.0 }
+    let iz = if sz > 0.0 || sz < 0.0 { 1.0 / sz } else { 0.0 }
+    let r00 = m[0] * ix
+    let r10 = m[1] * ix
+    let r20 = m[2] * ix
+    let r01 = m[4] * iy
+    let r11 = m[5] * iy
+    let r21 = m[6] * iy
+    let r02 = m[8] * iz
+    let r12 = m[9] * iz
+    let r22 = m[10] * iz
+    let trace = r00 + r11 + r22
+    var q = Quat.identity()
+    if trace > 0.0 {
+      let s = (trace + 1.0).sqrt() * 2.0
+      q = Quat { w: 0.25 * s, x: (r21 - r12) / s, y: (r02 - r20) / s, z: (r10 - r01) / s }
+    } else if r00 > r11 && r00 > r22 {
+      let s = (1.0 + r00 - r11 - r22).sqrt() * 2.0
+      q = Quat { w: (r21 - r12) / s, x: 0.25 * s, y: (r01 + r10) / s, z: (r02 + r20) / s }
+    } else if r11 > r22 {
+      let s = (1.0 + r11 - r00 - r22).sqrt() * 2.0
+      q = Quat { w: (r02 - r20) / s, x: (r01 + r10) / s, y: 0.25 * s, z: (r12 + r21) / s }
+    } else {
+      let s = (1.0 + r22 - r00 - r11).sqrt() * 2.0
+      q = Quat { w: (r10 - r01) / s, x: (r02 + r20) / s, y: (r12 + r21) / s, z: 0.25 * s }
+    }
+    (t, q.normalized(), Vec3 { x: sx, y: sy, z: sz })
+  }
+}
+
+/// A matrix from its 16 numbers, column-major, as glTF writes `matrix`.
+pub let mat4_of = pure noalloc (m: [16]f32) -> Mat4 => Mat4 { m: m }
+
+/// Moving by `t`.
+pub let translation = pure noalloc (t: Vec3) -> Mat4 => {
+  var m = Mat4.identity()
+  m.m[12] = t.x
+  m.m[13] = t.y
+  m.m[14] = t.z
+  m
+}
+
+/// Scaling by `s`, axis by axis.
+pub let scaling = pure noalloc (s: Vec3) -> Mat4 => {
+  var m = Mat4.identity()
+  m.m[0] = s.x
+  m.m[5] = s.y
+  m.m[10] = s.z
+  m
+}
+
+/// Scale, then rotate, then translate — a glTF node's `T * R * S`, built at once.
+pub let from_trs = pure noalloc (t: Vec3, r: Quat, s: Vec3) -> Mat4 => {
+  let x2 = r.x + r.x
+  let y2 = r.y + r.y
+  let z2 = r.z + r.z
+  let xx = r.x * x2
+  let xy = r.x * y2
+  let xz = r.x * z2
+  let yy = r.y * y2
+  let yz = r.y * z2
+  let zz = r.z * z2
+  let wx = r.w * x2
+  let wy = r.w * y2
+  let wz = r.w * z2
+  var m: [16]f32 = #[0.0; 16]
+  m[0] = (1.0 - (yy + zz)) * s.x
+  m[1] = (xy + wz) * s.x
+  m[2] = (xz - wy) * s.x
+  m[4] = (xy - wz) * s.y
+  m[5] = (1.0 - (xx + zz)) * s.y
+  m[6] = (yz + wx) * s.y
+  m[8] = (xz + wy) * s.z
+  m[9] = (yz - wx) * s.z
+  m[10] = (1.0 - (xx + yy)) * s.z
+  m[12] = t.x
+  m[13] = t.y
+  m[14] = t.z
+  m[15] = 1.0
+  Mat4 { m: m }
+}
+
+/// A perspective projection: `fovy` radians of view up and down, `aspect` width over height,
+/// depth 0 at `near` and 1 at `far`; the camera looks down -z.
+pub let perspective = pure noalloc (
+  fovy: f32,
+  aspect: f32,
+  near: f32,
+  far: f32
+) -> Mat4 => {
+  let f = 1.0 / (fovy / 2.0).tan()
+  var m: [16]f32 = #[0.0; 16]
+  m[0] = f / aspect
+  m[5] = f
+  m[10] = far / (near - far)
+  m[11] = -1.0
+  m[14] = near * far / (near - far)
+  Mat4 { m: m }
+}
+
+/// The view from `eye` looking at `target`, `up` roughly up: the world moved so the eye is at
+/// the origin looking down -z.
+pub let look_at = pure noalloc (eye: Vec3, target: Vec3, up: Vec3) -> Mat4 => {
+  let f = (target - eye).normalized()
+  let s = f.cross(up).normalized()
+  let u = s.cross(f)
+  var m = Mat4.identity()
+  m.m[0] = s.x
+  m.m[4] = s.y
+  m.m[8] = s.z
+  m.m[1] = u.x
+  m.m[5] = u.y
+  m.m[9] = u.z
+  m.m[2] = -f.x
+  m.m[6] = -f.y
+  m.m[10] = -f.z
+  m.m[12] = -s.dot(eye)
+  m.m[13] = -u.dot(eye)
+  m.m[14] = f.dot(eye)
+  m
+}
+
+// The adjugate of `m`, column-major: each entry's cofactor, transposed — so the inverse is it
+// over the determinant, and the determinant is the first column of `m` dotted with its first
+// row.
+let cofactors = pure noalloc (m: [16]f32) -> [16]f32 => {
+  var r: [16]f32 = #[0.0; 16]
+  r[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] +
+    m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10]
+  r[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] -
+    m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10]
+  r[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] +
+    m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9]
+  r[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] -
+    m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9]
+  r[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] -
+    m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10]
+  r[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] +
+    m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10]
+  r[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] -
+    m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9]
+  r[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] +
+    m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9]
+  r[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] +
+    m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6]
+  r[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] -
+    m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6]
+  r[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] +
+    m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5]
+  r[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] -
+    m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5]
+  r[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] -
+    m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6]
+  r[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] +
+    m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6]
+  r[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] -
+    m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5]
+  r[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] +
+    m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5]
+  r
+}

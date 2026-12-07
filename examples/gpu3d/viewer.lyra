@@ -1,0 +1,790 @@
+module main
+//! A 3D model viewer on SDL's GPU API: open a glTF (`.gltf`, `.glb`) or OBJ file, turn it, and
+//! play its animations — Metal on macOS, Vulkan on Linux, from one GLSL source.
+//!
+//!   lyrac run examples/gpu3d/viewer.lyra -- path/to/model.glb
+//!   lyrac run examples/gpu3d/viewer.lyra                       # then drop a file on it
+//!   lyrac run examples/gpu3d/viewer.lyra -- --check path/to/model.glb
+//!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
+//!     [--yaw 30 --pitch 15 --zoom 1]
+//!     [--own-lights]
+//!
+//! **Drag to turn it, scroll to zoom.** Space plays and pauses an animated model, the arrow keys
+//! step between its clips, L steps the lighting from the viewer's own to the file's lights
+//! alone (`KHR_lights_punctual`, where it has any) to none (each material shown unlit), and R
+//! resets the view. Drop another file on the window to open that
+//! instead.
+//!
+//! **It shows a model as `examples/raylib/gltf_viewer.lyra` does**, which it is compared
+//! against: the same lighting (`bindings/gpu3d/shaders/mesh.frag`), the same framing — the
+//! model's bounds centred on the origin, turned, and scaled so its largest side is [FIT] — and
+//! the same camera. `--shot` draws one frame at the reference's view (30° round, 15° down) into
+//! a PNG, which is how the two are compared.
+//!
+//! **Everything about the model is Lyra's**: `std.gltf` (or `std.obj`) reads it, poses it at a
+//! clip's time and works out its joints; `bindings.gpu3d` only keeps vertex buffers and textures
+//! on the GPU and draws what it is handed. Both skinned clips (a skeleton's joints) and node
+//! clips (a part's own transform) play, as glTF has them, through the same pose.
+//!
+//! `--check` opens the model under a window, reports what is in it, draws it at its rest pose
+//! and at the middle of each clip, and checks that the framing centres it at size [FIT] and
+//! that the frame drawn is not empty.
+
+import std.gltf.{ Model, Pose, read_gltf, TRIANGLES }
+import std.obj.{ read_obj }
+import std.math.{ Vec3, Quat, Mat4, translation, scaling }
+import std.path
+import std.png.{ write_png }
+import std.io.{ write_bytes }
+import bindings.gpu3d.{
+  Gpu3d,
+  Uploaded,
+  create,
+  destroy,
+  driver,
+  upload,
+  release,
+  camera,
+  draw_model,
+  frame,
+  keep_frames,
+  read
+}
+import bindings.sdl3.{
+  init,
+  quit,
+  INIT_VIDEO,
+  create_window,
+  destroy_window,
+  window_size,
+  window_pixel_density,
+  WINDOW_RESIZABLE,
+  WINDOW_HIGH_PIXEL_DENSITY,
+  Window,
+  poll_event,
+  Event,
+  Quit,
+  KeyDown,
+  MouseMotion,
+  MouseDown,
+  MouseUp,
+  MouseWheel,
+  DropFile,
+  set_window_title,
+  ticks_ns,
+  delay,
+  KEY_SPACE,
+  KEY_LEFT,
+  KEY_RIGHT,
+  KEY_R,
+  KEY_L,
+  KEY_ESCAPE,
+}
+
+/// The size, in world units, every model is scaled to; the camera is placed for it.
+const FIT: f32 = 2.5
+
+/// The reference viewer's camera: where it stands, and its view up and down in degrees.
+const EYE_Y: f32 = 0.8
+const EYE_Z: f32 = 5.2
+const FOVY_DEGREES: f32 = 45.0
+
+/// The view `--shot` and `--check` draw: the reference's, 30° round and 15° down.
+const SHOT_YAW: f32 = 30.0
+const SHOT_PITCH: f32 = 15.0
+
+/// The reference's background, rgb(236, 238, 242).
+const BACKGROUND: []f32 = [0.9255, 0.9333, 0.949, 1.0]
+
+let main = () -> u8 => {
+  let args = arguments()
+  let paths = without_flags(args)
+  if has_flag(args, "--check") {
+    if paths.len() == 0 {
+      println("usage: viewer -- --check path/to/model.glb")
+      return 1
+    }
+    return run_check(paths[0])
+  }
+  match value_of(args, "--shot") {
+    Some(out) => {
+      let models = paths.filter((p) => p != out)
+      if models.len() == 0 {
+        println("usage: viewer -- --shot out.png path/to/model.glb")
+        return 1
+      }
+      let clip = value_of(
+        args,
+        "--clip"
+      ).map((c) => c.parse_i64().unwrap_or(-1)).unwrap_or(-1)
+      let time = value_of(
+        args,
+        "--time"
+      ).map((t) => f32(t.parse_f64().unwrap_or(0.0))).unwrap_or(0.0)
+      let turn = Turn {
+        yaw: number_flag(args, "--yaw", SHOT_YAW),
+        pitch: number_flag(args, "--pitch", SHOT_PITCH),
+        zoom: number_flag(args, "--zoom", 1.0),
+      }
+      return run_shot(models[0], out, clip, time, has_flag(args, "--own-lights"), turn)
+    },
+    None => {},
+  }
+  run_viewer(paths)
+}
+
+// ---------------------------------------------------------------------------------------
+// One opened model
+// ---------------------------------------------------------------------------------------
+
+/// A model on the GPU, and its bounds at rest, which frame it.
+struct Opened {
+  path: string,
+  model: Model,
+  up: Uploaded,
+  centre: Vec3,
+  size: Vec3,
+}
+
+/// Read a model — glTF, or OBJ by its extension — and put it on the GPU.
+let open = (g: Gpu3d, path: string) -> Result<Opened, string> => {
+  let loaded = if path.extension().unwrap_or("").to_ascii_lower() == "obj" {
+    read_obj(path)
+  } else {
+    read_gltf(path)
+  }
+  let model = match loaded {
+    Ok(m) => m,
+    Err(why) => return Err(why),
+  }
+  let worlds = model.world_matrices(model.rest_pose())
+  let (lo, hi) = model.bounds(worlds).unwrap_or((Vec3.zero(), Vec3.zero()))
+  let up = upload(g, model)
+  for note in up.notes { println("  ${note}") }
+  Ok(Opened { path: path, model: model, up: up, centre: lo.lerp(hi, 0.5), size: hi - lo })
+}
+
+/// The transform that frames a model: its centre to the origin, turned `yaw` degrees round and
+/// `pitch` down, then scaled so its largest side is [FIT] times `zoom`.
+let framing = pure (o: ref Opened, yaw: f32, pitch: f32, zoom: f32) -> Mat4 => {
+  let largest = max3(o.size.x, o.size.y, o.size.z)
+  let s = if largest > 0.0 { FIT / largest * zoom } else { zoom }
+  let turn = Quat.about(Vec3 { x: 1.0, y: 0.0, z: 0.0 }, radians(pitch)) *
+    Quat.about(Vec3.up(), radians(yaw))
+  scaling(Vec3.splat(s)) * turn.matrix() * translation(Vec3.zero() - o.centre)
+}
+
+/// The model at `clip`'s `time` (its rest pose for -1).
+let pose_at = pure (o: ref Opened, clip: i64, time: f32) -> Pose =>
+  if clip < 0 { o.model.rest_pose() } else { o.model.posed(clip, time) }
+
+/// The model's nodes' world transforms at `clip`'s `time`.
+let worlds_at = pure (o: ref Opened, clip: i64, time: f32) -> []Mat4 =>
+  o.model.world_matrices(pose_at(o, clip, time))
+
+/// The viewer's ways of lighting a model, which L steps through.
+const VIEWER_LIGHTS: i64 = 0
+const FILE_LIGHTS: i64 = 1
+const NO_LIGHTS: i64 = 2
+
+/// The lighting after `now`: the file's own only where it has some.
+let next_lighting = pure (now: i64, file_has_lights: bool) -> i64 => {
+  let next = (now + 1) % 3
+  if next == FILE_LIGHTS && !file_has_lights { NO_LIGHTS } else { next }
+}
+
+/// Whether the model open has lights of its own.
+let has_lights = pure (opened: Maybe<Opened>) -> bool => match opened {
+  Some(o) => o.model.lights.len() > 0,
+  None => false,
+}
+
+/// `pose` with every material unlit, for drawing without the viewer's lights.
+let unlit = pure (pose: Pose) -> Pose => {
+  var materials = [...pose.materials]
+  for i in 0..<materials.len() { materials[i].unlit = true }
+  Pose { pose | materials: materials }
+}
+
+/// The camera floats for a window of `width` × `height` pixels.
+let view_for = pure (width: i64, height: i64) -> []f32 =>
+  camera(
+    Vec3 { x: 0.0, y: EYE_Y, z: EYE_Z },
+    Vec3.zero(),
+    radians(FOVY_DEGREES),
+    width,
+    height
+  )
+
+// ---------------------------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------------------------
+
+/// The viewer's state between frames.
+struct Viewing {
+  yaw: f32,
+  pitch: f32,
+  zoom: f32,
+  dragging: bool,
+  last_x: f32,
+  last_y: f32,
+  clip: i64,
+  playing: bool,
+  /// Seconds into the clip.
+  time: f32,
+  /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS] or [NO_LIGHTS].
+  lighting: i64,
+}
+
+let fresh = pure () -> Viewing => Viewing {
+  yaw: SHOT_YAW,
+  pitch: SHOT_PITCH,
+  zoom: 1.0,
+  dragging: false,
+  last_x: 0.0,
+  last_y: 0.0,
+  clip: -1,
+  playing: true,
+  time: 0.0,
+  lighting: VIEWER_LIGHTS,
+}
+
+let run_viewer = (paths: []string) -> u8 => {
+  if !init(INIT_VIDEO) {
+    println("no SDL video")
+    return 1
+  }
+  let window = match create_window(
+    "Lyra 3D viewer",
+    1024,
+    768,
+    WINDOW_RESIZABLE | WINDOW_HIGH_PIXEL_DENSITY
+  ) {
+    Some(w) => w,
+    None => {
+      println("no window")
+      quit()
+      return 1
+    },
+  }
+  let g = match create(window) {
+    Some(g) => g,
+    None => {
+      println("no GPU SDL can draw with (Metal or Vulkan)")
+      destroy_window(window)
+      quit()
+      return 1
+    },
+  }
+  println("drawing with ${driver(g)}")
+  var opened: Maybe<Opened> = None
+  var v = fresh()
+  if paths.len() > 0 { opened = swap_model(g, window, opened, paths[0]) }
+  if opened.is_some() { v = started(opened) }
+  var last = ticks_ns()
+  var running = true
+  while running {
+    loop {
+      match poll_event() {
+        Some(e) => match e {
+          Quit => { running = false },
+          KeyDown(k) => {
+            if k == KEY_ESCAPE {
+              running = false
+            } else if k == KEY_SPACE {
+              v.playing = !v.playing
+            } else if k == KEY_R {
+              let clip = v.clip
+              let lighting = v.lighting
+              v = fresh()
+              v.clip = clip
+              v.lighting = lighting
+            } else if k == KEY_L {
+              v.lighting = next_lighting(v.lighting, has_lights(opened))
+              println(match v.lighting {
+                0 => "lit by the viewer's lights",
+                1 => "lit by the file's own lights alone",
+                _ => "unlit",
+              })
+            } else if k == KEY_RIGHT || k == KEY_LEFT {
+              let n = clip_count(opened)
+              if n > 0 {
+                v.clip = (v.clip + (if k == KEY_RIGHT { 1 } else { n - 1 })) % n
+                v.time = 0.0
+                say_clip(opened, v.clip)
+              }
+            }
+          },
+          MouseDown(button, x, y, _) => {
+            if button == 1 {
+              v.dragging = true
+              v.last_x = x
+              v.last_y = y
+            }
+          },
+          MouseUp(button, _, _) => {
+            if button == 1 { v.dragging = false }
+          },
+          MouseMotion(x, y) => {
+            if v.dragging {
+              v.yaw += (x - v.last_x) * 0.5
+              v.pitch = clamped(v.pitch + (y - v.last_y) * 0.5, -89.0, 89.0)
+              v.last_x = x
+              v.last_y = y
+            }
+          },
+          MouseWheel(_, dy, _) => {
+            v.zoom = clamped(v.zoom * (1.0 + dy * 0.1), 0.1, 20.0)
+          },
+          DropFile(path) => {
+            opened = swap_model(g, window, opened, path)
+            v = started(opened)
+          },
+          _ => {},
+        },
+        None => break,
+      }
+    }
+    let now = ticks_ns()
+    let dt = f32(f64(now - last) / 1000000000.0)
+    last = now
+    match opened {
+      Some(o) => {
+        if v.playing && v.clip >= 0 {
+          let length = o.model.animations[v.clip].duration
+          v.time = if length > 0.0 { wrap(v.time + dt, length) } else { 0.0 }
+        }
+        let (w, h) = pixel_size(window)
+        if !draw_model(
+          g,
+          o.model,
+          o.up,
+          if v.lighting == NO_LIGHTS {
+            unlit(pose_at(o, v.clip, v.time))
+          } else { pose_at(o, v.clip, v.time) },
+          framing(o, v.yaw, v.pitch, v.zoom),
+          view_for(w, h),
+          BACKGROUND,
+          v.lighting == FILE_LIGHTS
+        ) {
+          delay(16)
+        }
+      },
+      None => {
+        let (w, h) = pixel_size(window)
+        if !frame(g, [0.08, 0.08, 0.1, 1.0], view_for(w, h), [], [], [], []) { delay(16) }
+      },
+    }
+  }
+  match opened {
+    Some(o) => release(g, o.up),
+    None => {},
+  }
+  destroy(g)
+  destroy_window(window)
+  quit()
+  0
+}
+
+/// The model at `path` in place of the one open, which is let go; the old one stays if the new
+/// one cannot be read, and the window says which is shown.
+let swap_model = (
+  g: Gpu3d,
+  window: Window,
+  current: Maybe<Opened>,
+  path: string
+) -> Maybe<Opened> => {
+  println("${path.base()}")
+  match open(g, path) {
+    Ok(o) => {
+      match current {
+        Some(c) => release(g, c.up),
+        None => {},
+      }
+      describe(o)
+      set_window_title(window, "${path.base()} — Lyra 3D viewer")
+      Some(o)
+    },
+    Err(why) => {
+      println("  could not open: ${why}")
+      current
+    },
+  }
+}
+
+/// A fresh view of a model just opened: its first clip playing, if it has one.
+let started = (opened: Maybe<Opened>) -> Viewing => {
+  var v = fresh()
+  if clip_count(opened) > 0 {
+    v.clip = 0
+    say_clip(opened, 0)
+  }
+  v
+}
+
+let clip_count = pure (opened: Maybe<Opened>) -> i64 => match opened {
+  Some(o) => o.model.animations.len(),
+  None => 0,
+}
+
+let say_clip = (opened: Maybe<Opened>, clip: i64) -> void => match opened {
+  Some(o) => {
+    let a = o.model.animations[clip]
+    println("  clip ${clip}: ${if a.name == "" { "(unnamed)" } else { a.name }}, ${two(a.duration)}s")
+  },
+  None => {},
+}
+
+/// What a model holds, a line or two.
+let describe = (o: ref Opened) -> void => {
+  var triangles = 0
+  var primitives = 0
+  for m in o.model.meshes {
+    for p in m.primitives {
+      triangles += p.indices.len() / 3
+      primitives += 1
+    }
+  }
+  println("  ${o.model.meshes.len()} meshes (${primitives} primitives, ${triangles} triangles), " ++
+      "${o.model.materials.len()} materials, ${o.model.images.len()} images, " ++
+      "${o.model.skins.len()} skins, ${o.model.animations.len()} clips, " ++
+      "${o.model.lights.len()} lights")
+  println("  size ${two(o.size.x)} x ${two(o.size.y)} x ${two(o.size.z)}")
+}
+
+/// The window's size in pixels, which its swapchain has.
+let pixel_size = (window: Window) -> (i64, i64) => {
+  let (w, h) = window_size(window)
+  let d = window_pixel_density(window)
+  ((f32(w) * d).round(), (f32(h) * d).round())
+}
+
+// ---------------------------------------------------------------------------------------
+// --shot and --check
+// ---------------------------------------------------------------------------------------
+
+/// The size `--shot` and `--check` draw at, in pixels on any display, as the reference does.
+const SHOT_WIDTH: i32 = 800
+const SHOT_HEIGHT: i32 = 600
+
+/// How `--shot` frames a model: degrees round and down, and how near.
+struct Turn {
+  yaw: f32,
+  pitch: f32,
+  zoom: f32,
+}
+
+/// Flag `name`'s number, or `fallback`.
+let number_flag = pure (args: []string, name: string, fallback: f32) -> f32 =>
+  value_of(
+    args,
+    name
+  ).map((v) => f32(v.parse_f64().unwrap_or(f64(fallback)))).unwrap_or(fallback)
+
+/// Draw the model once, turned and zoomed as `turn` says (the reference's view by default), at
+/// `clip`'s `time` (-1: its rest pose), and write the frame to `out` as a PNG.
+let run_shot = (
+  path: string,
+  out: string,
+  clip: i64,
+  time: f32,
+  own_lights: bool,
+  turn: Turn
+) -> u8 => {
+  match with_window((g: Gpu3d, window: Window) -> u8 => {
+    let o = match open(g, path) {
+      Ok(o) => o,
+      Err(why) => {
+        println("could not open ${path}: ${why}")
+        return 1
+      },
+    }
+    if own_lights && o.model.lights.len() == 0 { println("${path} has no lights of its own") }
+    match drawn(
+      g,
+      window,
+      o,
+      clip,
+      time,
+      own_lights,
+      framing(o, turn.yaw, turn.pitch, turn.zoom)
+    ) {
+      Some((w, h, pixels)) => {
+        let png = match write_png(w, h, rgba_of(pixels)) {
+          Ok(b) => b,
+          Err(why) => {
+            println(why)
+            return 1
+          },
+        }
+        if !write_bytes(out, png) {
+          println("cannot write ${out}")
+          return 1
+        }
+        println("${out}: ${w}x${h}, drawn with ${driver(g)}")
+        0
+      },
+      None => {
+        println("no frame was drawn")
+        1
+      },
+    }
+  }) {
+    Some(code) => code,
+    None => 0,
+  }
+}
+
+let run_check = (path: string) -> u8 => {
+  match with_window((g: Gpu3d, window: Window) -> u8 => {
+    var failures = 0
+    println("${path.base()} (${driver(g)})")
+    let o = match open(g, path) {
+      Ok(o) => o,
+      Err(why) => {
+        println("  FAIL  could not open: ${why}")
+        return 1
+      },
+    }
+    describe(o)
+    failures += check("it has a mesh", o.model.meshes.len() > 0, true)
+    failures += check("every primitive drawn is on the GPU", all_uploaded(o), true)
+    // **The framing, measured on the model**: with no turn, its bounds under the framing
+    // transform must be centred on the origin with the largest side exactly FIT.
+    let worlds = worlds_at(o, -1, 0.0)
+    let f = framing(o, 0.0, 0.0, 1.0)
+    let (lo, hi) = o.model.bounds(worlds.map((m) => f * m)).unwrap_or((
+      Vec3.zero(),
+      Vec3.zero()
+    ))
+    let size = hi - lo
+    let centre = lo.lerp(hi, 0.5)
+    failures += check("framed to size FIT", two(max3(size.x, size.y, size.z)), two(FIT))
+    failures += check(
+      "framed on the origin",
+      near(centre.x) && near(centre.y) && near(centre.z),
+      true
+    )
+    failures += check(
+      "the rest pose draws something",
+      drew_something(drawn(
+        g,
+        window,
+        o,
+        -1,
+        0.0,
+        false,
+        framing(o, SHOT_YAW, SHOT_PITCH, 1.0)
+      )),
+      true
+    )
+    for c in 0..<o.model.animations.len() {
+      let a = o.model.animations[c]
+      println("  clip ${c}: ${if a.name == "" { "(unnamed)" } else { a.name }}, ${two(a.duration)}s, ${a.channels.len()} channels")
+      let half = a.duration / 2.0
+      failures += check(
+        "  its middle poses finite transforms",
+        finite(worlds_at(o, c, half)),
+        true
+      )
+      failures += check(
+        "  its middle draws something",
+        drew_something(drawn(
+          g,
+          window,
+          o,
+          c,
+          half,
+          false,
+          framing(o, SHOT_YAW, SHOT_PITCH, 1.0)
+        )),
+        true
+      )
+    }
+    release(g, o.up)
+    if failures == 0 { 0 } else { 1 }
+  }) {
+    Some(code) => code,
+    None => {
+      println("skipped: no window or GPU to draw with")
+      0
+    },
+  }
+}
+
+/// `body` run with a window and a renderer for it, or `None` where there is no display or GPU.
+let with_window = (body: (Gpu3d, Window) -> u8) -> Maybe<u8> => {
+  if !init(INIT_VIDEO) { return None }
+  let window = match create_window("Lyra 3D viewer", SHOT_WIDTH, SHOT_HEIGHT, 0) {
+    Some(w) => w,
+    None => {
+      quit()
+      return None
+    },
+  }
+  let g = match create(window) {
+    Some(g) => g,
+    None => {
+      destroy_window(window)
+      quit()
+      return None
+    },
+  }
+  keep_frames(g, true)
+  let code = body(g, window)
+  destroy(g)
+  destroy_window(window)
+  quit()
+  Some(code)
+}
+
+/// One frame of `o` placed by `framed` (its [framing]), read back.
+let drawn = (
+  g: Gpu3d,
+  window: Window,
+  o: ref Opened,
+  clip: i64,
+  time: f32,
+  own_lights: bool,
+  framed: Mat4
+) -> Maybe<(i64, i64, []u32)> => {
+  let (w, h) = pixel_size(window)
+  // The first frames a new window shows may be dropped while it comes up; draw until one is.
+  var tries = 0
+  while tries < 30 {
+    if draw_model(
+      g,
+      o.model,
+      o.up,
+      pose_at(o, clip, time),
+      framed,
+      view_for(w, h),
+      BACKGROUND,
+      own_lights
+    ) {
+      return read(g, w * h * 4)
+    }
+    while poll_event().is_some() {}
+    delay(10)
+    tries += 1
+  }
+  None
+}
+
+let drew_something = pure (frame: Maybe<(i64, i64, []u32)>) -> bool => match frame {
+  Some((_, _, pixels)) => {
+    var lit = 0
+    for p in pixels {
+      if (p & 0xFFFFFF) != 0 { lit += 1 }
+    }
+    lit > pixels.len() / 100
+  },
+  None => false,
+}
+
+let all_uploaded = pure (o: ref Opened) -> bool => {
+  var ok = true
+  for m in 0..<o.model.meshes.len() {
+    let prims = o.model.meshes[m].primitives
+    for k in 0..<prims.len() {
+      if prims[k].mode == TRIANGLES && prims[k].indices.len() > 0 && o.up.meshes[m][k] < 0 { ok = false }
+    }
+  }
+  ok
+}
+
+let finite = pure (worlds: []Mat4) -> bool => {
+  var ok = true
+  for w in worlds {
+    for v in w.m {
+      if v != v || v > 1.0e30 || v < -1.0e30 { ok = false }
+    }
+  }
+  ok
+}
+
+let rgba_of = pure (argb: []u32) -> []u8 => {
+  var out: []u8 = [0; argb.len() * 4]
+  for i in 0..<argb.len() {
+    let p = argb[i]
+    out[i * 4] = u8((p >> 16) & 255)
+    out[i * 4 + 1] = u8((p >> 8) & 255)
+    out[i * 4 + 2] = u8(p & 255)
+    out[i * 4 + 3] = 255
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------
+
+/// The program's own arguments, without its name.
+let arguments = () -> []string => {
+  let all = program_args()
+  if all.len() <= 1 { [] } else { all.slice(1, all.len()) }
+}
+
+let has_flag = pure (args: []string, flag: string) -> bool => args.any((a) => a == flag)
+
+/// The word after `flag`, if it is there.
+let value_of = pure (args: []string, flag: string) -> Maybe<string> => {
+  var i = 0
+  while i + 1 < args.len() {
+    if args[i] == flag { return Some(args[i + 1]) }
+    i += 1
+  }
+  None
+}
+
+// The flags followed by a value, which is not a path either.
+const VALUED_FLAGS: []string = [
+  "--shot",
+  "--clip",
+  "--time",
+  "--yaw",
+  "--pitch",
+  "--zoom"
+]
+
+/// The arguments that are not flags or a flag's value.
+let without_flags = pure (args: []string) -> []string => {
+  var out: []string = []
+  var i = 0
+  while i < args.len() {
+    if VALUED_FLAGS.contains(args[i]) {
+      i += 2
+      continue
+    }
+    if !args[i].starts_with("--") { out.push(args[i]) }
+    i += 1
+  }
+  out
+}
+
+let radians = pure noalloc (degrees: f32) -> f32 => degrees * 0.017453292
+
+let max3 = pure noalloc (a: f32, b: f32, c: f32) -> f32 => {
+  let ab = if a > b { a } else { b }
+  if ab > c { ab } else { c }
+}
+
+let clamped = pure noalloc (v: f32, lo: f32, hi: f32) -> f32 =>
+  if v < lo { lo } else if v > hi { hi } else { v }
+
+/// `v` wrapped into `[0, n)`, for a looping clip.
+let wrap = pure noalloc (v: f32, n: f32) -> f32 => v - n * f32(f64(v / n).floor())
+
+let near = pure noalloc (v: f32) -> bool => v < 0.01 && v > -0.01
+
+let two = pure (v: f32) -> string => f64(v).to_fixed(2)
+
+let check<t> where t: Show = (name: string, got: t, want: t) -> i64 => {
+  if "${got}" == "${want}" {
+    println("  ok    ${name}")
+    0
+  } else {
+    println("  FAIL  ${name}: got ${got}, want ${want}")
+    1
+  }
+}

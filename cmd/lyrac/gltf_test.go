@@ -1,0 +1,621 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"image/png"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// std.gltf reads one model written three ways — a GLB, a .gltf with its buffer a data URI,
+// and a .gltf beside its .bin and a texture named with an escaped space — and each must give
+// the same model: an interleaved, strided vertex view of float positions, normalized u16
+// texture coordinates, u8 joints and normalized u8 weights; normals with a sparse accessor
+// over them; indices of each of the three widths; a material with KHR_texture_transform and
+// KHR_materials_emissive_strength; a node hierarchy of TRS and a matrix; a skin; and a clip
+// with a Linear translation, a Linear rotation (slerped), a Step scale and a CubicSpline
+// translation. Every value printed is worked out here by hand. A required extension it does
+// not read, a GLB cut short, and a buffer that is not there are refused, each saying why.
+func TestRun_GltfReadsEveryAccessorNodeSkinAndClip(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	dir := t.TempDir()
+
+	bin, doc := gltfFixture()
+	png := []byte{137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4}
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	whole := fixtureGLB(png)
+	glb := write("model.glb", whole)
+
+	embedded := write("embedded.gltf", gltfWith(doc, func(d map[string]any) {
+		d["buffers"] = []any{map[string]any{"byteLength": len(bin), "uri": "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin)}}
+		d["images"] = []any{map[string]any{"uri": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}}
+	}))
+
+	write("model.bin", bin)
+	write("tex one.png", png)
+	separate := write("separate.gltf", gltfWith(doc, func(d map[string]any) {
+		d["buffers"] = []any{map[string]any{"byteLength": len(bin), "uri": "model.bin"}}
+		d["images"] = []any{map[string]any{"uri": "tex%20one.png"}}
+	}))
+
+	draco := write("draco.gltf", gltfWith(doc, func(d map[string]any) {
+		d["extensionsRequired"] = []any{"KHR_draco_mesh_compression"}
+	}))
+	cutJSON := write("cut-json.glb", whole[:40])
+	cutBin := write("cut-bin.glb", whole[:len(whole)-8])
+	missing := write("missing.gltf", gltfWith(doc, func(d map[string]any) {
+		d["buffers"] = []any{map[string]any{"byteLength": len(bin), "uri": "nowhere.bin"}}
+	}))
+
+	program := `import std.gltf.{ read_gltf, Model, Linear, Step, CubicSpline, Opaque, Mask, Blend, Target,
+  Translation, Rotation, Scale, Weights, TextureOffset, TextureRotation, TextureScale,
+  BaseColorFactor, EmissiveFactor, MetallicFactor, RoughnessFactor, EmissiveStrength, Unread, Directional, Point, Spot }
+import std.math.{ Vec3, Quat, Mat4 }
+
+let main = () => {
+  for path in [GLB, EMBEDDED, SEPARATE] {
+    match read_gltf(path) {
+      Ok(m) => report(m),
+      Err(why) => println("error: ${why}"),
+    }
+  }
+  for path in [DRACO, CUT_JSON, CUT_BIN, MISSING] {
+    match read_gltf(path) {
+      Ok(_) => println("read"),
+      Err(why) => println("error: ${why}"),
+    }
+  }
+}
+
+let report = (m: Model) -> void => {
+  let mesh = m.meshes[0]
+  println("${mesh.name}: ${mesh.primitives.len()} primitives")
+  let p = mesh.primitives[0]
+  println("positions ${floats(p.positions)}")
+  println("normals ${floats(p.normals)}")
+  println("uv0 ${floats(p.uv0)}")
+  println("joints ${ints(p.joints)}")
+  println("weights ${floats(p.weights)}")
+  println("min ${vec(p.min)} max ${vec(p.max)}")
+  for q in mesh.primitives {
+    println("mode ${q.mode} material ${q.material} indices ${ints(q.indices)}")
+  }
+  let mat = m.materials[0]
+  println("base ${floats(mat.base_color.slice(0, 4))} metallic ${f(mat.metallic)} roughness ${f(mat.roughness)}")
+  let alpha = match mat.alpha_mode {
+    Opaque => "opaque",
+    Mask => "mask",
+    Blend => "blend",
+  }
+  println("alpha ${alpha} ${f(mat.alpha_cutoff)} double ${mat.double_sided} emissive ${vec(mat.emissive)} x ${f(mat.emissive_strength)}")
+  println("transmission ${f(mat.transmission)} ior ${f(mat.ior)} thickness ${f(mat.thickness)} attenuation ${vec(mat.attenuation_color)} over ${f(mat.attenuation_distance)}")
+  let t = mat.base_color_texture
+  println("texture ${t.texture} set ${t.uv_set} offset ${f(t.offset_x)} ${f(t.offset_y)} rotation ${f(t.rotation)} scale ${f(t.scale_x)} ${f(t.scale_y)}")
+  let s = m.samplers[m.textures[0].sampler]
+  println("sampler ${s.mag_filter} ${s.min_filter} ${s.wrap_s} ${s.wrap_t}")
+  println("image ${m.images[0].mime} ${m.images[0].bytes.len()} bytes")
+  for n in m.nodes {
+    println("node ${n.name} parent ${n.parent} children ${n.children.len()} mesh ${n.mesh} skin ${n.skin}")
+  }
+  var shown: []string = []
+  for n in m.shown_nodes() { shown.push("${n}") }
+  println("shown ${shown.join(" ")}")
+  let rest = m.world_matrices(m.rest_pose())
+  for i in 0..<rest.len() {
+    println("world ${i} at ${vec3_at(rest[i], 12)} x ${f(rest[i].m[0])}")
+  }
+  let joints = m.joint_matrices(0, rest)
+  for i in 0..<joints.len() {
+    println("joint ${i} at ${vec3_at(joints[i], 12)} x ${f(joints[i].m[0])}")
+  }
+  match m.bounds(rest) {
+    Some((lo, hi)) => println("bounds ${vec(lo)} to ${vec(hi)}"),
+    None => println("no bounds"),
+  }
+  let clip = m.animations[0]
+  println("clip ${clip.name} ${clip.channels.len()} channels over ${f(clip.duration)}")
+  for c in clip.channels {
+    let how = match c.interpolation {
+      Linear => "linear",
+      Step => "step",
+      CubicSpline => "cubic",
+    }
+    println("channel node ${c.node} material ${c.material} ${how} ${target_name(c.target)} ${c.times.len()} keys ${c.values.len()} values")
+  }
+  for time in [0.5, 1.5, 9.0] {
+    let pose = m.posed(0, f32(time))
+    println("at ${f(f32(time))}: ${vec(pose.translations[1])} ${quat(pose.rotations[3])} ${vec(pose.scales[1])} ${vec(pose.translations[3])}")
+    let mat = pose.material_at(0)
+    let t = mat.base_color_texture
+    println("  offset ${f(t.offset_x)} ${f(t.offset_y)} base ${floats(mat.base_color.slice(0, 4))} rotation ${f(mat.emissive_texture.rotation)} scale ${vec(pose.scales[3])}")
+  }
+  for l in m.lights {
+    let kind = match l.kind {
+      Directional => "directional",
+      Point => "point",
+      Spot => "spot",
+    }
+    println("light ${l.name} ${kind} ${vec(l.color)} x ${f(l.intensity)} range ${f(l.range)} cone ${f(l.inner_cone)} to ${f(l.outer_cone)}")
+  }
+  for p in m.placed_lights(rest) {
+    println("placed ${p.light.name} at ${vec(p.position)} toward ${vec(p.direction)}")
+  }
+}
+
+let target_name = pure (t: Target) -> string => match t {
+  Translation => "translation",
+  Rotation => "rotation",
+  Scale => "scale",
+  Weights => "weights",
+  TextureOffset(s) => "offset ${s}",
+  TextureRotation(s) => "rotation ${s}",
+  TextureScale(s) => "scale ${s}",
+  BaseColorFactor => "base",
+  EmissiveFactor => "emissive",
+  MetallicFactor => "metallic",
+  RoughnessFactor => "roughness",
+  EmissiveStrength => "strength",
+  Unread => "unread",
+}
+
+let f = pure (x: f32) -> string => f64(x).to_fixed(3)
+
+let floats = pure (xs: []f32) -> string => {
+  var out: []string = []
+  for x in xs { out.push(f(x)) }
+  out.join(" ")
+}
+
+let ints = pure (xs: []u32) -> string => {
+  var out: []string = []
+  for x in xs { out.push("${x}") }
+  out.join(" ")
+}
+
+let vec = pure (v: Vec3) -> string => "(${f(v.x)} ${f(v.y)} ${f(v.z)})"
+
+let quat = pure (q: Quat) -> string => "(${f(q.x)} ${f(q.y)} ${f(q.z)} ${f(q.w)})"
+
+let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 1])} ${f(m.m[at + 2])})"
+`
+	for name, path := range map[string]string{"GLB": glb, "EMBEDDED": embedded, "SEPARATE": separate, "DRACO": draco, "CUT_JSON": cutJSON, "CUT_BIN": cutBin, "MISSING": missing} {
+		program = strings.ReplaceAll(program, name, `"`+path+`"`)
+	}
+	src := write("main.lyra", []byte(program))
+	stdout, stderr, code := captureRun(t, "run", src)
+	if code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", code, stderr)
+	}
+
+	c225, s225 := math.Cos(math.Pi/8), math.Sin(math.Pi/8)
+	// The cubic segment from key 0 to key 1 at u = 0.5 (dt 1): h00 v0 + h10 out0 + h01 v1 + h11 in1.
+	cubic := func(v0, out0, v1, in1 float64) float64 { return 0.5*v0 + 0.125*out0 + 0.5*v1 - 0.125*in1 }
+	model := []string{
+		"body: 3 primitives",
+		"positions 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000 0.000 1.000 1.000 0.000",
+		"normals 0.000 0.000 1.000 0.000 0.000 1.000 0.000 0.000 -1.000 0.000 0.000 1.000",
+		"uv0 0.000 0.000 1.000 0.000 0.000 1.000 " + fx(32768.0/65535) + " 1.000",
+		"joints 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0",
+		"weights 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000",
+		"min (0.000 0.000 0.000) max (1.000 1.000 0.000)",
+		"mode 4 material 0 indices 0 1 2 2 1 3",
+		"mode 4 material -1 indices 0 2 3",
+		"mode 4 material -1 indices 3 2 1",
+		"base 0.500 0.250 1.000 0.750 metallic 0.200 roughness 0.600",
+		"alpha mask 0.300 double true emissive (1.000 0.500 0.000) x 4.000",
+		"transmission 0.500 ior 1.400 thickness 0.300 attenuation (0.500 0.600 0.700) over 2.000",
+		"texture 0 set 0 offset 0.100 0.200 rotation 0.500 scale 2.000 3.000",
+		"sampler 9728 9987 33071 33648",
+		"image image/png 12 bytes",
+		"node root parent -1 children 2 mesh 0 skin 0",
+		"node j0 parent 0 children 1 mesh -1 skin -1",
+		"node j1 parent 1 children 0 mesh -1 skin -1",
+		"node spline parent 0 children 0 mesh -1 skin -1",
+		"shown 0 1 2 3",
+		"world 0 at (0.000 1.000 0.000) x 1.000",
+		"world 1 at (1.000 1.000 0.000) x 1.000",
+		"world 2 at (1.000 1.000 3.000) x 2.000",
+		"world 3 at (0.000 1.000 0.000) x 1.000",
+		"joint 0 at (1.000 1.000 0.000) x 1.000",
+		"joint 1 at (-1.000 1.000 3.000) x 2.000",
+		// Joint 0 moves a vertex by (1, 1, 0); joint 1 doubles it and moves it by (-1, 1, 3):
+		// (1,1,0) (2,1,0) (1,2,0) and (1,3,3).
+		"bounds (1.000 1.000 0.000) to (2.000 3.000 3.000)",
+		"clip walk 9 channels over 2.000",
+		"channel node 1 material -1 linear translation 3 keys 9 values",
+		"channel node 3 material -1 linear rotation 3 keys 12 values",
+		"channel node 1 material -1 step scale 3 keys 9 values",
+		"channel node 3 material -1 cubic translation 3 keys 27 values",
+		// KHR_animation_pointer: a texture slot's transform, a factor, and a pointer to a
+		// texture not drawn, kept unread; a node's property through a pointer.
+		"channel node -1 material 0 linear offset 0 3 keys 6 values",
+		"channel node -1 material 0 linear base 3 keys 12 values",
+		"channel node -1 material 0 linear rotation 4 3 keys 3 values",
+		"channel node -1 material -1 linear unread 3 keys 6 values",
+		"channel node 3 material -1 step scale 3 keys 9 values",
+		// t 0.5: translation halfway from (1,0,0) to (3,0,0); rotation halfway to 90° about z
+		// (45°); scale still key 0's; the spline's x by Hermite.
+		"at 0.500: (2.000 0.000 0.000) (0.000 0.000 " + fx(s225) + " " + fx(c225) + ") (1.000 1.000 1.000) (" + fx(cubic(0, 4, 2, -2)) + " 0.000 0.000)",
+		// The colour is a straight blend, not slerped as a rotation's four floats are.
+		"  offset 0.250 0.125 base 0.500 0.500 0.000 1.000 rotation 0.500 scale (1.000 1.000 1.000)",
+		// t 1.5: translation halfway from (3,0,0) to (3,2,0); rotation halfway from 90° to
+		// 180° (135°); scale key 1's; the spline from key 1 to key 2.
+		"at 1.500: (3.000 1.000 0.000) (0.000 0.000 " + fx(math.Sin(3*math.Pi/8)) + " " + fx(math.Cos(3*math.Pi/8)) + ") (2.000 2.000 2.000) (" + fx(cubic(2, 0, 2, 6)) + " 0.000 0.000)",
+		"  offset 0.750 0.625 base 0.000 0.500 0.500 0.750 rotation 1.500 scale (2.000 2.000 2.000)",
+		// Past the end, every channel holds its last key.
+		"at 9.000: (3.000 2.000 0.000) (0.000 0.000 1.000 0.000) (3.000 3.000 3.000) (2.000 0.000 0.000)",
+		"  offset 1.000 1.000 base 0.000 0.000 1.000 0.500 rotation 2.000 scale (3.000 3.000 3.000)",
+		// A spot as written, and a directional light with the extension's defaults.
+		"light torch spot (1.000 0.500 0.250) x 20.000 range 9.000 cone 0.200 to 0.500",
+		"light  directional (1.000 1.000 1.000) x 1.000 range 0.000 cone 0.000 to " + fx(math.Pi/4),
+		// Placed by their nodes, in the order shown: the root's at (0,1,0), and j1's at (1,1,3)
+		// under its matrix's scale of 2, each down its -Z, unit length.
+		"placed  at (0.000 1.000 0.000) toward (0.000 0.000 -1.000)",
+		"placed torch at (1.000 1.000 3.000) toward (0.000 0.000 -1.000)",
+	}
+	var want []string
+	for range 3 {
+		want = append(want, model...)
+	}
+	want = append(want,
+		"error: needs KHR_draco_mesh_compression, which is not read here",
+		"error: a GLB whose JSON chunk runs past its end",
+		"error: a GLB whose binary chunk runs past its end",
+		"error: cannot read the buffer nowhere.bin",
+	)
+	got := strings.Split(strings.TrimSpace(strings.ReplaceAll(stdout, "-0.000", "0.000")), "\n")
+	for i := 0; i < len(want) || i < len(got); i++ {
+		var g, w string
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = strings.ReplaceAll(want[i], "-0.000", "0.000")
+		}
+		if g != w {
+			t.Errorf("line %d:\n got %q\nwant %q", i+1, g, w)
+		}
+	}
+}
+
+func fx(x float64) string {
+	return strings.Replace(strconv.FormatFloat(x, 'f', 3, 64), "-0.000", "0.000", 1)
+}
+
+// gltfFixture is the geometry, skin and clip's buffer, and the document over it with no
+// buffers or images: each test file adds its own.
+func gltfFixture() ([]byte, map[string]any) {
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	pad := func() {
+		for b.Len()%4 != 0 {
+			b.WriteByte(0)
+		}
+	}
+	var views []any
+	view := func(start int, stride int, target int) {
+		v := map[string]any{"buffer": 0, "byteOffset": start, "byteLength": b.Len() - start}
+		if stride > 0 {
+			v["byteStride"] = stride
+		}
+		if target > 0 {
+			v["target"] = target
+		}
+		views = append(views, v)
+	}
+
+	// View 0: interleaved vertices, 24 bytes each — position, uv (u16), joints (u8), weights (u8).
+	start := b.Len()
+	positions := [][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}
+	uvs := [][2]uint16{{0, 0}, {65535, 0}, {0, 65535}, {32768, 65535}}
+	for i, p := range positions {
+		le(p)
+		le(uvs[i])
+		if i == 3 {
+			le([4]uint8{1, 0, 0, 0})
+		} else {
+			le([4]uint8{0, 0, 0, 0})
+		}
+		le([4]uint8{255, 0, 0, 0})
+	}
+	view(start, 24, 34962)
+	// View 1: normals, all +z; view 2: the sparse index (u8) and view 3 its value.
+	start = b.Len()
+	for range 4 {
+		le([3]float32{0, 0, 1})
+	}
+	view(start, 0, 34962)
+	start = b.Len()
+	le(uint8(2))
+	pad()
+	view(start, 0, 0)
+	start = b.Len()
+	le([3]float32{0, 0, -1})
+	view(start, 0, 0)
+	// Views 4–6: indices as u16, u32 and u8.
+	start = b.Len()
+	le([]uint16{0, 1, 2, 2, 1, 3})
+	pad()
+	view(start, 0, 34963)
+	start = b.Len()
+	le([]uint32{0, 2, 3})
+	view(start, 0, 34963)
+	start = b.Len()
+	le([]uint8{3, 2, 1})
+	pad()
+	view(start, 0, 34963)
+	// View 7: inverse binds — identity, and a translation by (-1, 0, 0).
+	start = b.Len()
+	le([16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1})
+	le([16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1})
+	view(start, 0, 0)
+	// View 8: key times; views 9–12: translation, rotation, scale and cubic values.
+	start = b.Len()
+	le([]float32{0, 1, 2})
+	view(start, 0, 0)
+	start = b.Len()
+	le([]float32{1, 0, 0, 3, 0, 0, 3, 2, 0})
+	view(start, 0, 0)
+	start = b.Len()
+	r := float32(math.Sqrt(0.5))
+	le([]float32{0, 0, 0, 1, 0, 0, r, r, 0, 0, 1, 0})
+	view(start, 0, 0)
+	start = b.Len()
+	le([]float32{1, 1, 1, 2, 2, 2, 3, 3, 3})
+	view(start, 0, 0)
+	start = b.Len()
+	// Each key: in-tangent, value, out-tangent (x only).
+	le([]float32{0, 0, 0, 0, 0, 0, 4, 0, 0})
+	le([]float32{-2, 0, 0, 2, 0, 0, 0, 0, 0})
+	le([]float32{6, 0, 0, 2, 0, 0, 0, 0, 0})
+	view(start, 0, 0)
+	// Views 13–15, for KHR_animation_pointer: a texture's offsets, colours, a rotation.
+	start = b.Len()
+	le([]float32{0, 0, 0.5, 0.25, 1, 1})
+	view(start, 0, 0)
+	start = b.Len()
+	le([]float32{1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0.5})
+	view(start, 0, 0)
+	start = b.Len()
+	le([]float32{0, 1, 2})
+	view(start, 0, 0)
+
+	acc := func(v, offset, count int, ctype int, typ string, extra map[string]any) map[string]any {
+		a := map[string]any{"bufferView": v, "byteOffset": offset, "count": count, "componentType": ctype, "type": typ}
+		maps.Copy(a, extra)
+		return a
+	}
+	accessors := []any{
+		acc(0, 0, 4, 5126, "VEC3", map[string]any{"min": []any{0, 0, 0}, "max": []any{1, 1, 0}}),
+		acc(0, 12, 4, 5123, "VEC2", map[string]any{"normalized": true}),
+		acc(0, 16, 4, 5121, "VEC4", nil),
+		acc(0, 20, 4, 5121, "VEC4", map[string]any{"normalized": true}),
+		acc(1, 0, 4, 5126, "VEC3", map[string]any{"sparse": map[string]any{
+			"count":   1,
+			"indices": map[string]any{"bufferView": 2, "componentType": 5121},
+			"values":  map[string]any{"bufferView": 3},
+		}}),
+		acc(4, 0, 6, 5123, "SCALAR", nil),
+		acc(5, 0, 3, 5125, "SCALAR", nil),
+		acc(6, 0, 3, 5121, "SCALAR", nil),
+		acc(7, 0, 2, 5126, "MAT4", nil),
+		acc(8, 0, 3, 5126, "SCALAR", map[string]any{"min": []any{0}, "max": []any{2}}),
+		acc(9, 0, 3, 5126, "VEC3", nil),
+		acc(10, 0, 3, 5126, "VEC4", nil),
+		acc(11, 0, 3, 5126, "VEC3", nil),
+		acc(12, 0, 9, 5126, "VEC3", nil),
+		acc(13, 0, 3, 5126, "VEC2", nil),
+		acc(14, 0, 3, 5126, "VEC4", nil),
+		acc(15, 0, 3, 5126, "SCALAR", nil),
+	}
+	pointer := func(sampler int, to string) map[string]any {
+		return map[string]any{"sampler": sampler, "target": map[string]any{"path": "pointer", "extensions": map[string]any{
+			"KHR_animation_pointer": map[string]any{"pointer": to},
+		}}}
+	}
+	attrs := map[string]any{"POSITION": 0, "TEXCOORD_0": 1, "JOINTS_0": 2, "WEIGHTS_0": 3, "NORMAL": 4}
+	doc := map[string]any{
+		"asset":              map[string]any{"version": "2.0"},
+		"extensionsRequired": []any{"KHR_texture_transform", "KHR_animation_pointer", "KHR_lights_punctual"},
+		"scene":              0,
+		"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"lights": []any{
+			map[string]any{"name": "torch", "type": "spot", "color": []any{1, 0.5, 0.25}, "intensity": 20, "range": 9,
+				"spot": map[string]any{"innerConeAngle": 0.2, "outerConeAngle": 0.5}},
+			map[string]any{"type": "directional"},
+		}}},
+		"scenes": []any{map[string]any{"nodes": []any{0}}},
+		"nodes": []any{
+			map[string]any{"name": "root", "children": []any{1, 3}, "translation": []any{0, 1, 0}, "mesh": 0, "skin": 0,
+				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 1}}},
+			map[string]any{"name": "j0", "children": []any{2}, "translation": []any{1, 0, 0}},
+			map[string]any{"name": "j1", "matrix": []any{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 3, 1},
+				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 0}}},
+			map[string]any{"name": "spline"},
+		},
+		"meshes": []any{map[string]any{"name": "body", "primitives": []any{
+			map[string]any{"attributes": attrs, "indices": 5, "material": 0},
+			map[string]any{"attributes": attrs, "indices": 6},
+			map[string]any{"attributes": attrs, "indices": 7, "mode": 4},
+		}}},
+		"materials": []any{map[string]any{
+			"pbrMetallicRoughness": map[string]any{
+				"baseColorFactor": []any{0.5, 0.25, 1, 0.75},
+				"metallicFactor":  0.2,
+				"roughnessFactor": 0.6,
+				"baseColorTexture": map[string]any{"index": 0, "extensions": map[string]any{
+					"KHR_texture_transform": map[string]any{"offset": []any{0.1, 0.2}, "rotation": 0.5, "scale": []any{2, 3}},
+				}},
+			},
+			"alphaMode":      "MASK",
+			"alphaCutoff":    0.3,
+			"doubleSided":    true,
+			"emissiveFactor": []any{1, 0.5, 0},
+			"extensions": map[string]any{
+				"KHR_materials_emissive_strength": map[string]any{"emissiveStrength": 4},
+				"KHR_materials_transmission":      map[string]any{"transmissionFactor": 0.5},
+				"KHR_materials_ior":               map[string]any{"ior": 1.4},
+				"KHR_materials_volume": map[string]any{
+					"thicknessFactor": 0.3, "attenuationColor": []any{0.5, 0.6, 0.7}, "attenuationDistance": 2,
+				},
+			},
+		}},
+		"textures": []any{map[string]any{"source": 0, "sampler": 0}},
+		"samplers": []any{map[string]any{"magFilter": 9728, "minFilter": 9987, "wrapS": 33071, "wrapT": 33648}},
+		"skins":    []any{map[string]any{"joints": []any{1, 2}, "inverseBindMatrices": 8}},
+		"animations": []any{map[string]any{
+			"name": "walk",
+			"samplers": []any{
+				map[string]any{"input": 9, "output": 10},
+				map[string]any{"input": 9, "output": 11},
+				map[string]any{"input": 9, "output": 12, "interpolation": "STEP"},
+				map[string]any{"input": 9, "output": 13, "interpolation": "CUBICSPLINE"},
+				map[string]any{"input": 9, "output": 14},
+				map[string]any{"input": 9, "output": 15},
+				map[string]any{"input": 9, "output": 16},
+			},
+			"channels": []any{
+				map[string]any{"sampler": 0, "target": map[string]any{"node": 1, "path": "translation"}},
+				map[string]any{"sampler": 1, "target": map[string]any{"node": 3, "path": "rotation"}},
+				map[string]any{"sampler": 2, "target": map[string]any{"node": 1, "path": "scale"}},
+				map[string]any{"sampler": 3, "target": map[string]any{"node": 3, "path": "translation"}},
+				pointer(4, "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset"),
+				pointer(5, "/materials/0/pbrMetallicRoughness/baseColorFactor"),
+				pointer(6, "/materials/0/emissiveTexture/extensions/KHR_texture_transform/rotation"),
+				pointer(4, "/materials/0/extensions/KHR_materials_sheen/sheenColorTexture/extensions/KHR_texture_transform/offset"),
+				pointer(2, "/nodes/3/scale"),
+			},
+		}},
+		"accessors":   accessors,
+		"bufferViews": views,
+	}
+	return b.Bytes(), doc
+}
+
+// fixtureGLB is gltfFixture's model as a GLB, with image after the geometry in its buffer.
+func fixtureGLB(image []byte) []byte {
+	bin, doc := gltfFixture()
+	glbBin := append(append([]byte{}, bin...), image...)
+	return makeGLB(gltfWith(doc, func(d map[string]any) {
+		d["buffers"] = []any{map[string]any{"byteLength": len(glbBin)}}
+		d["bufferViews"] = append(d["bufferViews"].([]any), map[string]any{"buffer": 0, "byteOffset": len(bin), "byteLength": len(image)})
+		d["images"] = []any{map[string]any{"bufferView": len(d["bufferViews"].([]any)) - 1, "mimeType": "image/png"}}
+	}), glbBin)
+}
+
+// gltfWith is doc, copied, with change made to the copy, as JSON.
+func gltfWith(doc map[string]any, change func(map[string]any)) []byte {
+	raw, _ := json.Marshal(doc)
+	var d map[string]any
+	json.Unmarshal(raw, &d)
+	change(d)
+	out, _ := json.Marshal(d)
+	return out
+}
+
+// makeGLB is a GLB of a JSON chunk and a binary one, each padded to four bytes.
+func makeGLB(doc, bin []byte) []byte {
+	for len(doc)%4 != 0 {
+		doc = append(doc, ' ')
+	}
+	for len(bin)%4 != 0 {
+		bin = append(bin, 0)
+	}
+	var b bytes.Buffer
+	le := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
+	le([]uint32{0x46546C67, 2, uint32(12 + 8 + len(doc) + 8 + len(bin))})
+	le([]uint32{uint32(len(doc)), 0x4E4F534A})
+	b.Write(doc)
+	le([]uint32{uint32(len(bin)), 0x004E4942})
+	b.Write(bin)
+	return b.Bytes()
+}
+
+// examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
+// clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
+// view: the reference's background at the corners, the model in the middle. Skipped where SDL
+// finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
+func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
+	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "viewer")
+	if _, stderr, code := captureRunUnoptimized(t, "build", "-o", bin, filepath.Join(root, "examples", "gpu3d", "viewer.lyra")); code != 0 {
+		t.Fatalf("building exited %d\nstderr: %s", code, stderr)
+	}
+	model := filepath.Join(dir, "model.glb")
+	if err := os.WriteFile(model, fixtureGLB([]byte("not a PNG")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	printed, err := command(t, bin, "--check", model).CombinedOutput()
+	if strings.HasPrefix(string(printed), "skipped:") {
+		t.Skip(strings.TrimSpace(string(printed)))
+	}
+	if err != nil {
+		t.Fatalf("--check: %v\n%s", err, printed)
+	}
+	for _, line := range []string{
+		"1 meshes (3 primitives, 4 triangles), 1 materials, 1 images, 1 skins, 1 clips",
+		"ok    framed to size FIT",
+		"ok    the rest pose draws something",
+		"ok      its middle draws something",
+	} {
+		if !strings.Contains(string(printed), line) {
+			t.Errorf("--check printed no %q:\n%s", line, printed)
+		}
+	}
+
+	shot := filepath.Join(dir, "shot.png")
+	if printed, err := command(t, bin, "--shot", shot, model).CombinedOutput(); err != nil {
+		t.Fatalf("--shot: %v\n%s", err, printed)
+	}
+	f, err := os.Open(shot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	frame, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("the shot is not a PNG: %v", err)
+	}
+	if b := frame.Bounds(); b.Dx() != 800 || b.Dy() != 600 {
+		t.Fatalf("the shot is %d × %d, not 800 × 600", b.Dx(), b.Dy())
+	}
+	background := [3]int{236, 238, 242}
+	for _, p := range [][2]int{{0, 0}, {799, 0}, {0, 599}, {799, 599}} {
+		if c := rgbAt(frame, p[0], p[1]); !near(c, background, 1) {
+			t.Errorf("the corner %v is %v, not the background", p, c)
+		}
+	}
+	drawn := 0
+	for y := 200; y < 400; y++ {
+		for x := 300; x < 500; x++ {
+			if !near(rgbAt(frame, x, y), background, 8) {
+				drawn++
+			}
+		}
+	}
+	if drawn < 2000 {
+		t.Errorf("only %d of the middle's pixels are not the background", drawn)
+	}
+}

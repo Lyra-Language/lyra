@@ -4,6 +4,7 @@ module main
 //!   lyrac run examples/raylib/gltf_viewer.lyra -- path/to/model.glb
 //!   lyrac run examples/raylib/gltf_viewer.lyra                  # then drop a file on it
 //!   lyrac run examples/raylib/gltf_viewer.lyra -- --check path/to/model.glb
+//!   lyrac run examples/raylib/gltf_viewer.lyra -- --shot out.png path/to/model.glb
 //!
 //! **Drag to turn it, scroll to zoom.** Space plays and pauses an animated model, the arrow
 //! keys step between its clips — crossfading a skinned model's, which is what
@@ -118,6 +119,7 @@ import bindings.raylib.{
   texture_from_image,
   unload_image,
   image_from_screen,
+  export_image,
   image_color_at,
   load_animations,
   unload_animations,
@@ -175,6 +177,14 @@ let main = () -> u8 => {
       return 1
     }
     return run_check(paths[0])
+  }
+  if contains_flag(args, "--shot") {
+    let paths = without_flags(args)
+    if paths.len() < 2 {
+      println("usage: gltf_viewer -- --shot out.png path/to/model.glb")
+      return 1
+    }
+    return run_shot(paths[1], paths[0])
   }
   run_viewer(without_flags(args))
   0
@@ -316,6 +326,51 @@ let clip_count = pure (o: ref Opened) -> i64 =>
     Some(a) => i64(a.count),
     None => 0,
   }
+
+// ---------------------------------------------------------------------------------------
+// The shot
+// ---------------------------------------------------------------------------------------
+
+/// Draw the model once, lit, at the viewer's opening view (30° round, 15° down) in an 800 × 600
+/// window, and write the frame to `out` as a PNG — what `examples/gpu3d/viewer.lyra --shot`
+/// is compared against.
+let run_shot = (path: string, out: string) -> u8 => {
+  init_window(800, 600, "gltf_viewer --shot")
+  if !window_ready() {
+    println("skipped: no display to create a GL context on")
+    return 0
+  }
+  let lit = load_lighting()
+  var code: u8 = 1
+  match open(path) {
+    Some(o) => {
+      apply_lighting(o.model, lit, true)
+      // A few frames, so the window is up before the one read back.
+      for _ in 0..<3 {
+        begin_drawing()
+        clear_background(rgb(236, 238, 242))
+        begin_mode_3d(camera_3d(vec3(0.0, 0.8, 5.2), vec3(0.0, 0.0, 0.0), 45.0))
+        draw_opened(o, framing(o, Degrees(30.0), Degrees(15.0), 1.0), false, None)
+        end_mode_3d()
+        end_drawing()
+      }
+      match image_from_screen() {
+        Some(shot) => {
+          if export_image(shot, out) {
+            println("${out}: ${shot.width}x${shot.height}")
+            code = 0
+          }
+          unload_image(shot)
+        },
+        None => println("no frame was read back"),
+      }
+      close(o)
+    },
+    None => println("could not load ${path}"),
+  }
+  close_window()
+  code
+}
 
 // ---------------------------------------------------------------------------------------
 // The check

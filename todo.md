@@ -609,6 +609,13 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 
 - **[IDEA 12/04] HTTP requests** — `std` has no networking. A `std.http` (a curl binding, or
   sockets with TLS) for a game asking an LLM what an NPC says: Vega § RPG world builder, step 6.
+- **[DONE 12/04] glTF and OBJ in `std.gltf`/`std.obj`, drawn by `bindings.gpu3d`** — the
+  viewer `examples/gpu3d/viewer.lyra` matches the raylib reference's frames on Metal and Vulkan
+  (COMPLETED.md 12/04); L shows a file's own lights alone. Open: morph targets, KTX2/WebP
+  (`EXT_texture_webp`) images, cameras, shadows from a file's lights, a wireframe view,
+  points/lines primitives, a transmissive surface seen through another (each refracts only the
+  opaque draws) and `thicknessTexture`, and the extension materials' textures (sheen, clearcoat, iridescence, …), whose `KHR_animation_pointer` channels are kept
+  unread.
 - **[DONE 11/30] TinyVG in `std.tinyvg`** — binary and `.tvgt` read into a value and drawn into
   RGBA by its own rasteriser, matching the site's reference PNGs inside edges; a viewer in
   `examples/ui/tinyvg.lyra` (COMPLETED.md 11/30). Open: the

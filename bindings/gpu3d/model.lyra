@@ -1,0 +1,374 @@
+module bindings.gpu3d
+
+import std.gltf.{
+  Model,
+  Pose,
+  PlacedLight,
+  Directional,
+  Point,
+  Spot,
+  Primitive,
+  Material,
+  TextureRef,
+  Opaque,
+  Mask,
+  Blend,
+  TRIANGLES
+}
+import std.math.{ Vec3, Mat4, look_at, perspective }
+import std.png.{ read_png }
+import bindings.jpeg.{ decode_jpeg }
+
+/// A model's meshes and textures on the GPU, and what could not be put there.
+pub struct Uploaded {
+  /// Each mesh's primitives' GPU meshes, -1 for one not drawn (not triangles, or empty).
+  meshes: [][]i64,
+  /// Each glTF texture's GPU texture, -1 for one whose image did not decode.
+  textures: []i64,
+  /// What was left out, a line each: an image in a format not decoded here, a primitive of
+  /// points or lines.
+  notes: []string,
+}
+
+/// `model`'s primitives and textures put on the GPU: images decoded (PNG by `std.png`, JPEG by
+/// `bindings.jpeg`), each primitive's attributes interleaved into [VERTEX_FLOATS] a vertex —
+/// a missing attribute its neutral value (white for a colour, zero weights).
+pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
+  var notes: []string = []
+  var images: []Maybe<(i64, i64, []u8)> = []
+  for im in model.images {
+    let decoded = decode_image(im.mime, im.bytes)
+    if decoded.is_none() {
+      notes.push("image \"${im.name}\" (${if im.mime == "" { "no type" } else { im.mime }}) not decoded")
+    }
+    images.push(decoded)
+  }
+  var textures: []i64 = []
+  for t in model.textures {
+    var id = -1
+    if t.image >= 0 && t.image < images.len() {
+      match images[t.image] {
+        Some((w, h, rgba)) => {
+          var mag = 0
+          var min = 0
+          var ws = 10497
+          var wt = 10497
+          if t.sampler >= 0 && t.sampler < model.samplers.len() {
+            let s = model.samplers[t.sampler]
+            mag = s.mag_filter
+            min = s.min_filter
+            ws = s.wrap_s
+            wt = s.wrap_t
+          }
+          id = texture(g, w, h, rgba, mag, min, ws, wt).unwrap_or(-1)
+        },
+        None => {},
+      }
+    }
+    textures.push(id)
+  }
+  var meshes: [][]i64 = []
+  for m in model.meshes {
+    var ids: []i64 = []
+    for p in m.primitives {
+      if p.mode != TRIANGLES {
+        notes.push("a primitive of mode ${p.mode} in \"${m.name}\" not drawn (triangles only)")
+        ids.push(-1)
+        continue
+      }
+      ids.push(mesh(g, interleaved(p), p.indices).unwrap_or(-1))
+    }
+    meshes.push(ids)
+  }
+  Uploaded { meshes: meshes, textures: textures, notes: notes }
+}
+
+/// Everything [upload] put on the GPU, let go.
+pub let release = (g: Gpu3d, up: Uploaded) -> void => {
+  for ids in up.meshes {
+    for id in ids {
+      if id >= 0 { release_mesh(g, id) }
+    }
+  }
+  for id in up.textures {
+    if id >= 0 { release_texture(g, id) }
+  }
+}
+
+/// A camera at `eye` looking at `target`, `fovy` radians of view up and down, for a target of
+/// `width` × `height`: the floats [frame] takes.
+pub let camera = pure (
+  eye: Vec3,
+  target: Vec3,
+  fovy: f32,
+  width: i64,
+  height: i64
+) -> []f32 => {
+  let aspect = if height > 0 { f32(width) / f32(height) } else { 1.0 }
+  let view = look_at(eye, target, Vec3.up())
+  let projection = perspective(fovy, aspect, 0.05, 200.0)
+  var out: []f32 = []
+  for v in view.m { out.push(v) }
+  for v in projection.m { out.push(v) }
+  out.push(eye.x)
+  out.push(eye.y)
+  out.push(eye.z)
+  out
+}
+
+/// One frame of `model` drawn in `pose` (its nodes placed and its materials as a clip has them,
+/// `std.gltf`'s `posed` or `rest_pose`) under `transform`, seen by `camera`: every opaque
+/// primitive; then every transmissive one ([TRANSMIT]), refracting what the opaque ones drew;
+/// then every blended one, furthest first, depth not written, so a pane behind another shows.
+pub let draw_model = (
+  g: Gpu3d,
+  model: Model,
+  up: Uploaded,
+  pose: Pose,
+  transform: Mat4,
+  camera: []f32,
+  clear: []f32,
+  own_lights: bool
+) -> bool => {
+  let eye = Vec3 { x: camera[32], y: camera[33], z: camera[34] }
+  let worlds = model.world_matrices(pose)
+  let lights = if own_lights {
+    light_floats(model.placed_lights(worlds), transform)
+  } else { [] }
+  var opaque: []Draw = []
+  var refracting: []Draw = []
+  var through: []Draw = []
+  var joints: []f32 = []
+  for n in model.shown_nodes() {
+    let node = model.nodes[n]
+    if node.mesh < 0 || node.mesh >= model.meshes.len() || node.mesh >= up.meshes.len() { continue }
+    let skin = model.joint_matrices(node.skin, worlds)
+    let first = joints.len() / 16
+    for j in skin {
+      for v in j.m { joints.push(v) }
+    }
+    // A skinned mesh is placed by its joints alone; glTF ignores its node's transform.
+    let place = if skin.len() > 0 { transform } else { transform * worlds[n] }
+    let normals = place.normal_matrix()
+    let prims = model.meshes[node.mesh].primitives
+    for k in 0..<prims.len() {
+      let id = up.meshes[node.mesh][k]
+      if id < 0 { continue }
+      let p = prims[k]
+      let material = pose.material_at(p.material)
+      let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
+      let see_through = match material.alpha_mode {
+        Blend => true,
+        _ => false,
+      }
+      let refracts = !see_through && material.transmission > 0.0
+      var flags = 0
+      if see_through { flags = flags | BLEND }
+      if refracts { flags = flags | TRANSMIT }
+      if material.double_sided { flags = flags | DOUBLE_SIDED }
+      if skinned { flags = flags | SKINNED }
+      var floats: []f32 = []
+      for v in place.m { floats.push(v) }
+      for v in normals.m { floats.push(v) }
+      for v in material_floats(material, p.normals.len() == 0) { floats.push(v) }
+      let ints = [id,
+        texture_of(material.base_color_texture, up.textures),
+        texture_of(material.metallic_roughness_texture, up.textures),
+        texture_of(material.normal_texture, up.textures),
+        texture_of(material.occlusion_texture, up.textures),
+        texture_of(material.emissive_texture, up.textures),
+        flags,
+        if skinned { first } else { 0 }]
+      let middle = place.point(p.min.lerp(p.max, 0.5))
+      let d = Draw { floats: floats, ints: ints, distance: (middle - eye).length() }
+      if see_through {
+        through.push(d)
+      } else if refracts {
+        refracting.push(d)
+      } else { opaque.push(d) }
+    }
+  }
+  var draws: []f32 = []
+  var ints: []i64 = []
+  for d in opaque {
+    for v in d.floats { draws.push(v) }
+    for v in d.ints { ints.push(v) }
+  }
+  for d in refracting {
+    for v in d.floats { draws.push(v) }
+    for v in d.ints { ints.push(v) }
+  }
+  for d in furthest_first(through) {
+    for v in d.floats { draws.push(v) }
+    for v in d.ints { ints.push(v) }
+  }
+  frame(g, clear, camera, lights, draws, ints, joints)
+}
+
+// The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]), lighting alone, moved
+// by `transform` as the model is. **A point or spot light is kept as bright where it shines**:
+// `transform` scales the model by s, so every distance by s, and the intensity is multiplied by
+// s² (it falls with the distance squared) and the range by s. At most [MAX_LIGHTS], the first.
+let light_floats = pure (placed: []PlacedLight, transform: Mat4) -> []f32 => {
+  let count = if placed.len() < MAX_LIGHTS { placed.len() } else { MAX_LIGHTS }
+  let s = transform.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length()
+  var out: []f32 = [0.0; LIGHT_FLOATS]
+  out[0] = f32(count)
+  out[1] = 1.0
+  for i in 0..<count {
+    let p = placed[i]
+    let l = p.light
+    let at = transform.point(p.position)
+    let way = transform.direction(p.direction).normalized()
+    let kind: f32 = match l.kind {
+      Directional => 0.0,
+      Point => 1.0,
+      Spot => 2.0,
+    }
+    let bright = if kind > 0.5 { l.intensity * s * s } else { l.intensity }
+    let o = 4 + i * 4
+    out[o] = at.x
+    out[o + 1] = at.y
+    out[o + 2] = at.z
+    out[o + 3] = l.range * s
+    let d = 4 + (MAX_LIGHTS + i) * 4
+    out[d] = way.x
+    out[d + 1] = way.y
+    out[d + 2] = way.z
+    out[d + 3] = kind
+    let c = 4 + (MAX_LIGHTS * 2 + i) * 4
+    out[c] = l.color.x * bright
+    out[c + 1] = l.color.y * bright
+    out[c + 2] = l.color.z * bright
+    let k = 4 + (MAX_LIGHTS * 3 + i) * 4
+    out[k] = l.outer_cone.cos()
+    out[k + 1] = l.inner_cone.cos()
+  }
+  out
+}
+
+struct Draw {
+  floats: []f32,
+  ints: []i64,
+  distance: f32,
+}
+
+// `draws` from the furthest from the eye to the nearest (an insertion sort: a model's
+// see-through primitives are few).
+let furthest_first = pure (draws: []Draw) -> []Draw => {
+  var out: []Draw = []
+  for d in draws {
+    var at = out.len()
+    while at > 0 && out[at - 1].distance < d.distance { at -= 1 }
+    var next: []Draw = []
+    for i in 0..<at { next.push(out[i]) }
+    next.push(d)
+    for i in at..<out.len() { next.push(out[i]) }
+    out = next
+  }
+  out
+}
+
+// The material's 64 floats, as mesh.frag reads them.
+let material_floats = pure (m: ref Material, flat: bool) -> []f32 => {
+  var out: []f32 = []
+  for c in m.base_color { out.push(c) }
+  for t in [m.base_color_texture, m.metallic_roughness_texture, m.normal_texture,
+    m.occlusion_texture, m.emissive_texture] {
+    out.push(f32(t.uv_set))
+    out.push(t.offset_x)
+    out.push(t.offset_y)
+    out.push(t.rotation)
+    out.push(t.scale_x)
+    out.push(t.scale_y)
+    out.push(t.strength)
+    out.push(0.0)
+  }
+  out.push(m.metallic)
+  out.push(m.roughness)
+  out.push(match m.alpha_mode {
+    Opaque => 0.0,
+    Mask => 1.0,
+    Blend => 2.0,
+  })
+  out.push(m.alpha_cutoff)
+  out.push(m.emissive.x)
+  out.push(m.emissive.y)
+  out.push(m.emissive.z)
+  out.push(m.emissive_strength)
+  out.push(m.transmission)
+  out.push(m.clearcoat)
+  out.push(m.clearcoat_roughness)
+  out.push((if flat { FLAT } else { 0.0 }) + (if m.unlit { UNLIT } else { 0.0 }))
+  out.push(m.thickness)
+  out.push(m.ior)
+  out.push(m.attenuation_distance)
+  out.push(0.0)
+  out.push(m.attenuation_color.x)
+  out.push(m.attenuation_color.y)
+  out.push(m.attenuation_color.z)
+  out.push(0.0)
+  out
+}
+
+let texture_of = pure (t: TextureRef, textures: []i64) -> i64 => {
+  let i = i64(t.texture)
+  if i >= 0 && i < textures.len() { textures[i] } else { -1 }
+}
+
+// A primitive's attributes, [VERTEX_FLOATS] a vertex.
+let interleaved = pure (p: Primitive) -> []f32 => {
+  let n = p.positions.len() / 3
+  var out: []f32 = [0.0; n * VERTEX_FLOATS]
+  let normals = p.normals.len() == n * 3
+  let uv0 = p.uv0.len() == n * 2
+  let uv1 = p.uv1.len() == n * 2
+  let colors = p.colors.len() == n * 4
+  let skin = p.joints.len() == n * 4 && p.weights.len() == n * 4
+  for v in 0..<n {
+    let o = v * VERTEX_FLOATS
+    out[o] = p.positions[v * 3]
+    out[o + 1] = p.positions[v * 3 + 1]
+    out[o + 2] = p.positions[v * 3 + 2]
+    if normals {
+      out[o + 3] = p.normals[v * 3]
+      out[o + 4] = p.normals[v * 3 + 1]
+      out[o + 5] = p.normals[v * 3 + 2]
+    }
+    if uv0 {
+      out[o + 6] = p.uv0[v * 2]
+      out[o + 7] = p.uv0[v * 2 + 1]
+    }
+    if uv1 {
+      out[o + 8] = p.uv1[v * 2]
+      out[o + 9] = p.uv1[v * 2 + 1]
+    }
+    for c in 0..<4 { out[o + 10 + c] = if colors { p.colors[v * 4 + c] } else { 1.0 } }
+    if skin {
+      for c in 0..<4 {
+        out[o + 14 + c] = f32(p.joints[v * 4 + c])
+        out[o + 18 + c] = p.weights[v * 4 + c]
+      }
+    }
+  }
+  out
+}
+
+// An image's pixels as RGBA: PNG or JPEG, by its type or else by its first bytes.
+let decode_image = (mime: string, bytes: []u8) -> Maybe<(i64, i64, []u8)> => {
+  let png = mime == "image/png" || (bytes.len() > 4 && bytes[0] == 137 && bytes[1] == 80)
+  let jpeg = mime == "image/jpeg" || (bytes.len() > 3 && bytes[0] == 255 && bytes[1] == 216)
+  if png {
+    return match read_png(bytes) {
+      Ok(img) => Some((img.width, img.height, img.rgba)),
+      Err(_) => None,
+    }
+  }
+  if jpeg {
+    return match decode_jpeg(bytes) {
+      Some(img) => Some((i64(img.width), i64(img.height), img.pixels)),
+      None => None,
+    }
+  }
+  None
+}

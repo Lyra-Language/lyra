@@ -1,0 +1,642 @@
+// `bindings.gpu3d`'s C half: meshes drawn lit through SDL3's GPU API — Metal on macOS, Vulkan
+// elsewhere — from shaders.h, which tools/shaders.sh compiles from shaders/ (one GLSL source, as
+// SPIR-V and MSL). The Lyra side keeps the model: it uploads each primitive's vertices and
+// each texture once, and hands a frame its draws — a matrix and a material each — in the order
+// to draw them, opaque first and see-through after.
+//
+// A frame draws into a multisampled target with a depth buffer, resolves it into `scene`, and
+// copies that to the swapchain (and back to the CPU while frames are kept, for a test).
+#include <SDL3/SDL.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "shaders.h"
+
+// What one vertex holds: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
+enum { VERTEX_FLOATS = 22 };
+// One draw's floats: model matrix 16, normal matrix 16, material 64 (mesh.frag's block but the eye).
+enum { DRAW_FLOATS = 96, MATERIAL_FLOATS = 64, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
+// One draw's integers: mesh, five textures (-1 for the default), flags, first joint.
+enum { DRAW_INTS = 8 };
+enum { FLAG_BLEND = 1, FLAG_DOUBLE_SIDED = 2, FLAG_SKINNED = 8, FLAG_TRANSMIT = 16 };
+// The material's own textures, then the copy of the frame a transmissive draw refracts.
+enum { SLOTS = 5, SAMPLERS = 6 };
+// A material float: its flags (mesh.frag's `extra.w`), to which a transmissive draw adds 4; its
+// thickness, which the draw's scale multiplies.
+enum { MATERIAL_FLAGS = 55, MATERIAL_THICKNESS = 56 };
+
+struct Mesh {
+    SDL_GPUBuffer *vertices, *indices;
+    Uint32 index_count;
+};
+
+struct Texture {
+    SDL_GPUTexture *texture;
+    SDL_GPUSampler *sampler;
+};
+
+struct SamplerKey {
+    int64_t mag, min, wrap_s, wrap_t;
+    SDL_GPUSampler *sampler;
+};
+
+typedef struct LyraGpu3d {
+    SDL_GPUDevice *device;
+    SDL_Window *window;
+    SDL_GPUTextureFormat format, depth_format;
+    SDL_GPUSampleCount samples;
+    // Opaque and blended, each culling back faces or none.
+    SDL_GPUGraphicsPipeline *pipelines[4];
+    struct Mesh *meshes;
+    int64_t mesh_count, mesh_cap;
+    struct Texture *textures;
+    int64_t texture_count, texture_cap;
+    struct SamplerKey *samplers;
+    int sampler_count, sampler_cap;
+    // Slots a material leaves empty: white (base, metallic-roughness, occlusion, emission) and a
+    // flat normal.
+    SDL_GPUTexture *white, *flat;
+    SDL_GPUSampler *plain;
+    SDL_GPUBuffer *joints;
+    Uint32 joint_bytes;
+    SDL_GPUTexture *color, *depth, *scene;
+    // What the opaque draws made, mipmapped, for the transmissive ones to refract; its levels.
+    SDL_GPUTexture *behind;
+    Uint32 behind_levels;
+    SDL_GPUSampler *clamped;
+    int width, height;
+    bool keep;
+    uint32_t *kept;
+    int kept_w, kept_h;
+} LyraGpu3d;
+
+static SDL_GPUShaderFormat offered_formats(void) {
+#ifdef __APPLE__
+    const char *driver = getenv("SDL_GPU_DRIVER");
+    if (driver && strcmp(driver, "vulkan") == 0) return SDL_GPU_SHADERFORMAT_SPIRV;
+    return SDL_GPU_SHADERFORMAT_MSL;
+#else
+    return SDL_GPU_SHADERFORMAT_SPIRV;
+#endif
+}
+
+static SDL_GPUShader *shader(LyraGpu3d *g, const struct LyraShader *s, SDL_GPUShaderStage stage) {
+    bool spirv = (SDL_GetGPUShaderFormats(g->device) & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
+    SDL_GPUShaderCreateInfo info = {
+        .code_size = spirv ? s->spirv_size : strlen(s->msl),
+        .code = spirv ? s->spirv : (const Uint8 *)s->msl,
+        .entrypoint = spirv ? "main" : s->msl_entry,
+        .format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_MSL,
+        .stage = stage,
+        .num_samplers = s->samplers,
+        .num_storage_textures = s->storage_textures,
+        .num_storage_buffers = s->storage_buffers,
+        .num_uniform_buffers = s->uniform_buffers,
+    };
+    return SDL_CreateGPUShader(g->device, &info);
+}
+
+static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GPUShader *fs, bool blend, bool cull) {
+    SDL_GPUVertexBufferDescription buffer = {
+        .slot = 0, .pitch = VERTEX_FLOATS * sizeof(float), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
+    };
+    SDL_GPUVertexAttribute attrs[7] = {
+        { .location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 0 },
+        { .location = 1, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 3 * 4 },
+        { .location = 2, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = 6 * 4 },
+        { .location = 3, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = 8 * 4 },
+        { .location = 4, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 10 * 4 },
+        { .location = 5, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 14 * 4 },
+        { .location = 6, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 18 * 4 },
+    };
+    SDL_GPUColorTargetDescription target = {
+        .format = g->format,
+        .blend_state = {
+            .enable_blend = blend,
+            .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+            .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            .color_blend_op = SDL_GPU_BLENDOP_ADD,
+            .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+            .dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            .alpha_blend_op = SDL_GPU_BLENDOP_ADD,
+        },
+    };
+    SDL_GPUGraphicsPipelineCreateInfo info = {
+        .vertex_shader = vs,
+        .fragment_shader = fs,
+        .vertex_input_state = {
+            .vertex_buffer_descriptions = &buffer, .num_vertex_buffers = 1,
+            .vertex_attributes = attrs, .num_vertex_attributes = 7,
+        },
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = {
+            .fill_mode = SDL_GPU_FILLMODE_FILL,
+            .cull_mode = cull ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE,
+            .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
+        },
+        .multisample_state = { .sample_count = g->samples },
+        .depth_stencil_state = {
+            .compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+            .enable_depth_test = true,
+            .enable_depth_write = !blend,
+        },
+        .target_info = {
+            .color_target_descriptions = &target, .num_color_targets = 1,
+            .depth_stencil_format = g->depth_format, .has_depth_stencil_target = true,
+        },
+    };
+    return SDL_CreateGPUGraphicsPipeline(g->device, &info);
+}
+
+// `bytes` into `buffer` through a transfer buffer, in a command buffer of its own.
+static bool upload_buffer(LyraGpu3d *g, SDL_GPUBuffer *buffer, const void *bytes, Uint32 size) {
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size };
+    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
+    if (!tb) return false;
+    void *map = SDL_MapGPUTransferBuffer(g->device, tb, false);
+    memcpy(map, bytes, size);
+    SDL_UnmapGPUTransferBuffer(g->device, tb);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb };
+    SDL_GPUBufferRegion dst = { .buffer = buffer, .size = size };
+    SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(g->device, tb);
+    return true;
+}
+
+// A texture of `w` × `h` RGBA bytes, with `levels` mip levels made from the first.
+static SDL_GPUTexture *make_texture(LyraGpu3d *g, int w, int h, const uint8_t *rgba, Uint32 levels) {
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D,
+        .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (levels > 1 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0),
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = levels,
+    };
+    SDL_GPUTexture *t = SDL_CreateGPUTexture(g->device, &info);
+    if (!t) return NULL;
+    Uint32 size = (Uint32)(w * h * 4);
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size };
+    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
+    if (!tb) {
+        SDL_ReleaseGPUTexture(g->device, t);
+        return NULL;
+    }
+    void *map = SDL_MapGPUTransferBuffer(g->device, tb, false);
+    memcpy(map, rgba, size);
+    SDL_UnmapGPUTransferBuffer(g->device, tb);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src = { .transfer_buffer = tb, .pixels_per_row = (Uint32)w };
+    SDL_GPUTextureRegion dst = { .texture = t, .w = (Uint32)w, .h = (Uint32)h, .d = 1 };
+    SDL_UploadToGPUTexture(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    if (levels > 1) SDL_GenerateMipmapsForGPUTexture(cmd, t);
+    SDL_SubmitGPUCommandBuffer(cmd);
+    SDL_ReleaseGPUTransferBuffer(g->device, tb);
+    return t;
+}
+
+static SDL_GPUSamplerAddressMode wrap_of(int64_t code) {
+    if (code == 33071) return SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    if (code == 33648) return SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT;
+    return SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+}
+
+// The sampler for glTF's codes (0 for the renderer's choice: linear, mipmapped), made once.
+static SDL_GPUSampler *sampler_for(LyraGpu3d *g, int64_t mag, int64_t min, int64_t wrap_s, int64_t wrap_t) {
+    for (int i = 0; i < g->sampler_count; i++) {
+        struct SamplerKey *k = &g->samplers[i];
+        if (k->mag == mag && k->min == min && k->wrap_s == wrap_s && k->wrap_t == wrap_t) return k->sampler;
+    }
+    bool nearest_min = min == 9728 || min == 9984 || min == 9986;
+    bool nearest_mip = min == 9984 || min == 9985;
+    bool no_mips = min == 9728 || min == 9729;
+    SDL_GPUSamplerCreateInfo info = {
+        .mag_filter = mag == 9728 ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR,
+        .min_filter = nearest_min ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR,
+        .mipmap_mode = nearest_mip ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
+        .address_mode_u = wrap_of(wrap_s),
+        .address_mode_v = wrap_of(wrap_t),
+        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
+        .max_lod = no_mips ? 0.0f : 1000.0f,
+        .max_anisotropy = 8.0f,
+        .enable_anisotropy = !no_mips && mag != 9728,
+    };
+    SDL_GPUSampler *s = SDL_CreateGPUSampler(g->device, &info);
+    if (g->sampler_count == g->sampler_cap) {
+        g->sampler_cap = g->sampler_cap ? g->sampler_cap * 2 : 8;
+        g->samplers = SDL_realloc(g->samplers, sizeof *g->samplers * (size_t)g->sampler_cap);
+    }
+    g->samplers[g->sampler_count++] = (struct SamplerKey){ mag, min, wrap_s, wrap_t, s };
+    return s;
+}
+
+static SDL_GPUTextureFormat depth_format(SDL_GPUDevice *d) {
+    SDL_GPUTextureFormat options[] = { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM };
+    for (int i = 0; i < 2; i++)
+        if (SDL_GPUTextureSupportsFormat(d, options[i], SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
+            return options[i];
+    return SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+}
+
+LyraGpu3d *lyra_gpu3d_create(SDL_Window *window) {
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(offered_formats(), false, NULL);
+    if (!device) return NULL;
+    if (!SDL_ClaimWindowForGPUDevice(device, window)) {
+        SDL_DestroyGPUDevice(device);
+        return NULL;
+    }
+    LyraGpu3d *g = SDL_calloc(1, sizeof *g);
+    g->device = device;
+    g->window = window;
+    g->format = SDL_GetGPUSwapchainTextureFormat(device, window);
+    g->depth_format = depth_format(device);
+    g->samples = SDL_GPUTextureSupportsSampleCount(device, g->format, SDL_GPU_SAMPLECOUNT_4)
+        ? SDL_GPU_SAMPLECOUNT_4 : SDL_GPU_SAMPLECOUNT_1;
+    if (getenv("LYRA_GPU3D_NOMSAA")) g->samples = SDL_GPU_SAMPLECOUNT_1;
+    SDL_GPUShader *vs = shader(g, &mesh_vert, SDL_GPU_SHADERSTAGE_VERTEX);
+    SDL_GPUShader *fs = shader(g, &mesh_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    bool made = vs && fs;
+    for (int i = 0; made && i < 4; i++) {
+        g->pipelines[i] = pipeline(g, vs, fs, (i & 1) != 0, (i & 2) != 0);
+        made = g->pipelines[i] != NULL;
+    }
+    if (vs) SDL_ReleaseGPUShader(device, vs);
+    if (fs) SDL_ReleaseGPUShader(device, fs);
+    if (!made) {
+        SDL_Log("gpu3d: %s", SDL_GetError());
+        for (int i = 0; i < 4; i++)
+            if (g->pipelines[i]) SDL_ReleaseGPUGraphicsPipeline(device, g->pipelines[i]);
+        SDL_ReleaseWindowFromGPUDevice(device, window);
+        SDL_DestroyGPUDevice(device);
+        SDL_free(g);
+        return NULL;
+    }
+    uint8_t white[4] = { 255, 255, 255, 255 };
+    uint8_t flat[4] = { 128, 128, 255, 255 };
+    g->white = make_texture(g, 1, 1, white, 1);
+    g->flat = make_texture(g, 1, 1, flat, 1);
+    g->plain = sampler_for(g, 0, 0, 10497, 10497);
+    // Linear between mip levels, clamped at the frame's edges.
+    g->clamped = sampler_for(g, 9729, 9987, 33071, 33071);
+    return g;
+}
+
+static void release_targets(LyraGpu3d *g) {
+    if (g->color) SDL_ReleaseGPUTexture(g->device, g->color);
+    if (g->depth) SDL_ReleaseGPUTexture(g->device, g->depth);
+    if (g->scene) SDL_ReleaseGPUTexture(g->device, g->scene);
+    if (g->behind) SDL_ReleaseGPUTexture(g->device, g->behind);
+    g->color = g->depth = g->scene = g->behind = NULL;
+}
+
+void lyra_gpu3d_destroy(LyraGpu3d *g) {
+    if (!g) return;
+    SDL_WaitForGPUIdle(g->device);
+    release_targets(g);
+    for (int64_t i = 0; i < g->mesh_count; i++) {
+        if (g->meshes[i].vertices) SDL_ReleaseGPUBuffer(g->device, g->meshes[i].vertices);
+        if (g->meshes[i].indices) SDL_ReleaseGPUBuffer(g->device, g->meshes[i].indices);
+    }
+    for (int64_t i = 0; i < g->texture_count; i++)
+        if (g->textures[i].texture) SDL_ReleaseGPUTexture(g->device, g->textures[i].texture);
+    for (int i = 0; i < g->sampler_count; i++) SDL_ReleaseGPUSampler(g->device, g->samplers[i].sampler);
+    if (g->white) SDL_ReleaseGPUTexture(g->device, g->white);
+    if (g->flat) SDL_ReleaseGPUTexture(g->device, g->flat);
+    if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
+    for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(g->device, g->pipelines[i]);
+    SDL_ReleaseWindowFromGPUDevice(g->device, g->window);
+    SDL_DestroyGPUDevice(g->device);
+    SDL_free(g->meshes);
+    SDL_free(g->textures);
+    SDL_free(g->samplers);
+    SDL_free(g->kept);
+    SDL_free(g);
+}
+
+// A mesh of `vertex_count` vertices (VERTEX_FLOATS each) and `index_count` indices kept on the
+// GPU; its number, or -1.
+int64_t lyra_gpu3d_mesh(LyraGpu3d *g, const float *vertices, int64_t vertex_count, const uint32_t *indices,
+                        int64_t index_count) {
+    if (vertex_count <= 0 || index_count <= 0) return -1;
+    Uint32 vbytes = (Uint32)(vertex_count * VERTEX_FLOATS * sizeof(float));
+    Uint32 ibytes = (Uint32)(index_count * sizeof(uint32_t));
+    SDL_GPUBufferCreateInfo vinfo = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = vbytes };
+    SDL_GPUBufferCreateInfo iinfo = { .usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = ibytes };
+    struct Mesh m = {
+        .vertices = SDL_CreateGPUBuffer(g->device, &vinfo),
+        .indices = SDL_CreateGPUBuffer(g->device, &iinfo),
+        .index_count = (Uint32)index_count,
+    };
+    if (!m.vertices || !m.indices || !upload_buffer(g, m.vertices, vertices, vbytes) ||
+        !upload_buffer(g, m.indices, indices, ibytes)) {
+        if (m.vertices) SDL_ReleaseGPUBuffer(g->device, m.vertices);
+        if (m.indices) SDL_ReleaseGPUBuffer(g->device, m.indices);
+        return -1;
+    }
+    for (int64_t i = 0; i < g->mesh_count; i++) {
+        if (!g->meshes[i].vertices) {
+            g->meshes[i] = m;
+            return i;
+        }
+    }
+    if (g->mesh_count == g->mesh_cap) {
+        g->mesh_cap = g->mesh_cap ? g->mesh_cap * 2 : 16;
+        g->meshes = SDL_realloc(g->meshes, sizeof *g->meshes * (size_t)g->mesh_cap);
+    }
+    g->meshes[g->mesh_count] = m;
+    return g->mesh_count++;
+}
+
+bool lyra_gpu3d_release_mesh(LyraGpu3d *g, int64_t id) {
+    if (id < 0 || id >= g->mesh_count || !g->meshes[id].vertices) return false;
+    SDL_ReleaseGPUBuffer(g->device, g->meshes[id].vertices);
+    SDL_ReleaseGPUBuffer(g->device, g->meshes[id].indices);
+    g->meshes[id] = (struct Mesh){ 0 };
+    return true;
+}
+
+// `w` × `h` RGBA bytes kept as a texture sampled as glTF's codes say, mipmapped unless its
+// minification filter says otherwise; its number, or -1.
+int64_t lyra_gpu3d_texture(LyraGpu3d *g, int64_t w, int64_t h, const uint8_t *rgba, int64_t mag, int64_t min,
+                           int64_t wrap_s, int64_t wrap_t) {
+    if (w <= 0 || h <= 0) return -1;
+    Uint32 levels = 1;
+    if (min != 9728 && min != 9729) {
+        int64_t side = w > h ? w : h;
+        while ((side >> levels) > 0) levels++;
+    }
+    struct Texture t = {
+        .texture = make_texture(g, (int)w, (int)h, rgba, levels),
+        .sampler = sampler_for(g, mag, min, wrap_s, wrap_t),
+    };
+    if (!t.texture) return -1;
+    for (int64_t i = 0; i < g->texture_count; i++) {
+        if (!g->textures[i].texture) {
+            g->textures[i] = t;
+            return i;
+        }
+    }
+    if (g->texture_count == g->texture_cap) {
+        g->texture_cap = g->texture_cap ? g->texture_cap * 2 : 16;
+        g->textures = SDL_realloc(g->textures, sizeof *g->textures * (size_t)g->texture_cap);
+    }
+    g->textures[g->texture_count] = t;
+    return g->texture_count++;
+}
+
+bool lyra_gpu3d_release_texture(LyraGpu3d *g, int64_t id) {
+    if (id < 0 || id >= g->texture_count || !g->textures[id].texture) return false;
+    SDL_ReleaseGPUTexture(g->device, g->textures[id].texture);
+    g->textures[id] = (struct Texture){ 0 };
+    return true;
+}
+
+static SDL_GPUTexture *target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
+                              SDL_GPUSampleCount samples) {
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = format, .usage = usage,
+        .width = (Uint32)g->width, .height = (Uint32)g->height, .layer_count_or_depth = 1, .num_levels = 1,
+        .sample_count = samples,
+    };
+    return SDL_CreateGPUTexture(g->device, &info);
+}
+
+static void ensure_targets(LyraGpu3d *g, int w, int h) {
+    if (g->scene && g->width == w && g->height == h) return;
+    release_targets(g);
+    g->width = w;
+    g->height = h;
+    g->scene = target(g, g->format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                      SDL_GPU_SAMPLECOUNT_1);
+    if (g->samples != SDL_GPU_SAMPLECOUNT_1)
+        g->color = target(g, g->format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, g->samples);
+    g->depth = target(g, g->depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, g->samples);
+    Uint32 levels = 1;
+    for (int side = w > h ? w : h; side > 1; side /= 2) levels++;
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = g->format,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = levels,
+    };
+    g->behind = SDL_CreateGPUTexture(g->device, &info);
+    g->behind_levels = g->behind ? levels : 0;
+}
+
+static bool ensure_joints(LyraGpu3d *g, Uint32 bytes) {
+    if (bytes < 64) bytes = 64;
+    if (g->joints && g->joint_bytes >= bytes) return true;
+    if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
+    Uint32 size = g->joint_bytes ? g->joint_bytes : 4096;
+    while (size < bytes) size *= 2;
+    SDL_GPUBufferCreateInfo info = { .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = size };
+    g->joints = SDL_CreateGPUBuffer(g->device, &info);
+    g->joint_bytes = g->joints ? size : 0;
+    return g->joints != NULL;
+}
+
+// A frame: cleared to `clear` (RGBA, 0–1), the camera `camera` (view 16, projection 16, eye 3),
+// the file's lights `lights` (LIGHT_FLOATS, mesh.frag's `Lights`; NULL for the viewer's own),
+// `count` draws (DRAW_FLOATS and DRAW_INTS each) with `joints` (16 floats each) for the skinned
+// ones, drawn in order, shown. False when nothing could be drawn (the window hidden).
+bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, const float *lights,
+                      const float *draws, const int64_t *ints, int64_t count, const float *joints,
+                      int64_t joint_count) {
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
+    if (!cmd) return false;
+    SDL_GPUTexture *swapchain = NULL;
+    Uint32 sw = 0, sh = 0;
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g->window, &swapchain, &sw, &sh) || !swapchain) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return false;
+    }
+    ensure_targets(g, (int)sw, (int)sh);
+    Uint32 jbytes = (Uint32)(joint_count * 16 * sizeof(float));
+    if (!ensure_joints(g, jbytes)) {
+        SDL_CancelGPUCommandBuffer(cmd);
+        return false;
+    }
+    if (jbytes > 0) {
+        SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = jbytes };
+        SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
+        void *map = SDL_MapGPUTransferBuffer(g->device, tb, false);
+        memcpy(map, joints, jbytes);
+        SDL_UnmapGPUTransferBuffer(g->device, tb);
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb };
+        SDL_GPUBufferRegion dst = { .buffer = g->joints, .size = jbytes };
+        SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+        SDL_EndGPUCopyPass(copy);
+        SDL_ReleaseGPUTransferBuffer(g->device, tb);
+    }
+    bool msaa = g->color != NULL;
+    // A frame with a transmissive draw is drawn in two passes: the opaque draws, kept (and their
+    // depth), copied into `behind` and mipmapped; then the rest over them. Without one, one pass.
+    bool transmits = false;
+    for (int64_t k = 0; k < count && g->behind; k++)
+        if (ints[k * DRAW_INTS + 6] & FLAG_TRANSMIT) transmits = true;
+    SDL_GPUColorTargetInfo color = {
+        .texture = msaa ? g->color : g->scene,
+        .clear_color = { clear[0], clear[1], clear[2], clear[3] },
+        .load_op = SDL_GPU_LOADOP_CLEAR,
+        .store_op = msaa ? (transmits ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE)
+                         : SDL_GPU_STOREOP_STORE,
+        .resolve_texture = msaa ? g->scene : NULL,
+    };
+    SDL_GPUDepthStencilTargetInfo depth = {
+        .texture = g->depth, .clear_depth = 1.0f,
+        .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = transmits ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE,
+        .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
+    };
+    // The file's lights, the same for every draw; none (and the viewer's own) when not given.
+    float none[LIGHT_FLOATS] = { 0 };
+    // mesh.frag's `Frame`: the projection times the view, to find where a refracted ray leaves
+    // on the screen; the frame's size and `behind`'s levels.
+    float frame_info[20];
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; k++) sum += camera[16 + k * 4 + r] * camera[c * 4 + k];
+            frame_info[c * 4 + r] = sum;
+        }
+    frame_info[16] = (float)sw;
+    frame_info[17] = (float)sh;
+    frame_info[18] = (float)g->behind_levels;
+    frame_info[19] = 0.0f;
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+    SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
+    SDL_PushGPUFragmentUniformData(cmd, 1, lights ? lights : none, LIGHT_FLOATS * sizeof(float));
+    SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
+    SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+    int bound = -1;
+    bool copied = false;
+    for (int64_t k = 0; k < count; k++) {
+        const float *f = draws + k * DRAW_FLOATS;
+        const int64_t *n = ints + k * DRAW_INTS;
+        if (n[0] < 0 || n[0] >= g->mesh_count || !g->meshes[n[0]].vertices) continue;
+        struct Mesh *mesh = &g->meshes[n[0]];
+        int64_t flags = n[6];
+        bool refracts = transmits && (flags & FLAG_TRANSMIT);
+        if (refracts && !copied) {
+            SDL_EndGPURenderPass(pass);
+            SDL_GPUBlitInfo copy = {
+                .source = { .texture = g->scene, .w = sw, .h = sh },
+                .destination = { .texture = g->behind, .w = sw, .h = sh },
+                .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                .filter = SDL_GPU_FILTER_NEAREST,
+            };
+            SDL_BlitGPUTexture(cmd, &copy);
+            SDL_GenerateMipmapsForGPUTexture(cmd, g->behind);
+            color.load_op = SDL_GPU_LOADOP_LOAD;
+            color.store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+            depth.load_op = SDL_GPU_LOADOP_LOAD;
+            depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+            pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+            SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
+            SDL_PushGPUFragmentUniformData(cmd, 1, lights ? lights : none, LIGHT_FLOATS * sizeof(float));
+            SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+            bound = -1;
+            copied = true;
+        }
+        int which = ((flags & FLAG_BLEND) ? 1 : 0) | ((flags & FLAG_DOUBLE_SIDED) ? 0 : 2);
+        if (which != bound) {
+            SDL_BindGPUGraphicsPipeline(pass, g->pipelines[which]);
+            bound = which;
+        }
+        float draw[36];
+        memcpy(draw, f, 32 * sizeof(float));
+        draw[32] = (float)n[7];
+        draw[33] = (flags & FLAG_SKINNED) ? 1.0f : 0.0f;
+        draw[34] = draw[35] = 0.0f;
+        SDL_PushGPUVertexUniformData(cmd, 1, draw, sizeof draw);
+        float material[MATERIAL_FLOATS + 4];
+        memcpy(material, f + 32, MATERIAL_FLOATS * sizeof(float));
+        material[MATERIAL_FLOATS] = camera[32];
+        material[MATERIAL_FLOATS + 1] = camera[33];
+        material[MATERIAL_FLOATS + 2] = camera[34];
+        material[MATERIAL_FLOATS + 3] = 1.0f;
+        if (refracts) {
+            // The volume's thickness is in the mesh's units: scaled as the draw scales it.
+            float scale = 0.0f;
+            for (int c = 0; c < 3; c++)
+                scale += sqrtf(f[c * 4] * f[c * 4] + f[c * 4 + 1] * f[c * 4 + 1] + f[c * 4 + 2] * f[c * 4 + 2]);
+            material[MATERIAL_THICKNESS] *= scale / 3.0f;
+            material[MATERIAL_FLAGS] += 4.0f;
+        }
+        SDL_PushGPUFragmentUniformData(cmd, 0, material, sizeof material);
+        SDL_GPUTextureSamplerBinding bindings[SAMPLERS];
+        for (int s = 0; s < SLOTS; s++) {
+            int64_t t = n[1 + s];
+            if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
+                bindings[s] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
+            } else {
+                bindings[s] = (SDL_GPUTextureSamplerBinding){ s == 2 ? g->flat : g->white, g->plain };
+            }
+        }
+        bindings[SLOTS] = (SDL_GPUTextureSamplerBinding){ refracts ? g->behind : g->white, g->clamped };
+        SDL_BindGPUFragmentSamplers(pass, 0, bindings, SAMPLERS);
+        SDL_GPUBufferBinding vb = { .buffer = mesh->vertices };
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_GPUBufferBinding ib = { .buffer = mesh->indices };
+        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
+    }
+    SDL_EndGPURenderPass(pass);
+    SDL_GPUBlitInfo blit = {
+        .source = { .texture = g->scene, .w = sw, .h = sh },
+        .destination = { .texture = swapchain, .w = sw, .h = sh },
+        .load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .filter = SDL_GPU_FILTER_NEAREST,
+    };
+    SDL_BlitGPUTexture(cmd, &blit);
+    if (!g->keep) return SDL_SubmitGPUCommandBuffer(cmd);
+    Uint32 size = sw * sh * 4;
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
+    SDL_GPUTransferBuffer *down = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion src = { .texture = g->scene, .w = sw, .h = sh, .d = 1 };
+    SDL_GPUTextureTransferInfo dst = { .transfer_buffer = down, .pixels_per_row = sw };
+    SDL_DownloadFromGPUTexture(copy, &src, &dst);
+    SDL_EndGPUCopyPass(copy);
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (fence) {
+        SDL_WaitForGPUFences(g->device, true, &fence, 1);
+        SDL_ReleaseGPUFence(g->device, fence);
+    }
+    const uint8_t *px = SDL_MapGPUTransferBuffer(g->device, down, false);
+    SDL_free(g->kept);
+    g->kept = SDL_malloc(size);
+    bool bgra = g->format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || g->format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
+    for (Uint32 i = 0; i < sw * sh; i++) {
+        uint8_t c0 = px[i * 4], c1 = px[i * 4 + 1], c2 = px[i * 4 + 2], c3 = px[i * 4 + 3];
+        uint8_t rr = bgra ? c2 : c0, bb = bgra ? c0 : c2;
+        g->kept[i] = ((uint32_t)c3 << 24) | ((uint32_t)rr << 16) | ((uint32_t)c1 << 8) | bb;
+    }
+    SDL_UnmapGPUTransferBuffer(g->device, down);
+    SDL_ReleaseGPUTransferBuffer(g->device, down);
+    g->kept_w = (int)sw;
+    g->kept_h = (int)sh;
+    return true;
+}
+
+void lyra_gpu3d_keep_frames(LyraGpu3d *g, bool keep) { g->keep = keep; }
+
+bool lyra_gpu3d_read(LyraGpu3d *g, uint32_t *out, int64_t cap, int64_t *w, int64_t *h) {
+    if (!g->kept) return false;
+    *w = g->kept_w;
+    *h = g->kept_h;
+    int64_t n = (int64_t)g->kept_w * g->kept_h;
+    if (n > cap) n = cap;
+    memcpy(out, g->kept, (size_t)n * 4);
+    return true;
+}
+
+// The name of the driver SDL chose ("metal", "vulkan"), for a viewer to say.
+const char *lyra_gpu3d_driver(LyraGpu3d *g) { return SDL_GetGPUDeviceDriver(g->device); }

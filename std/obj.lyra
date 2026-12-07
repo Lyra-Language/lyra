@@ -1,0 +1,335 @@
+module std.obj
+//! Wavefront OBJ models, with their MTL materials, read into a `std.gltf` [Model] — so a
+//! renderer of glTF draws them too.
+//!
+//! ```
+//! import std.obj.{ read_obj }
+//!
+//! match read_obj("teapot.obj") {
+//!   Ok(model) => println("${model.meshes[0].primitives.len()} materials"),
+//!   Err(why) => println(why),
+//! }
+//! ```
+//!
+//! **One mesh on one node, a primitive a material**: faces are gathered by the material they
+//! use (`usemtl`), whatever group or object they are in, and each polygon is a fan of
+//! triangles. A vertex is each different `position/texcoord/normal` triple a face names, as
+//! glTF has one index for all three. A file that names no normals gets none, and is shaded flat.
+//!
+//! **Materials become metallic-roughness ones**: `Kd` the base colour (`map_Kd` its texture),
+//! `d` (or `1 - Tr`) its alpha — blended below 1 — `Ke` and `map_Ke` its emission, `Ns` its
+//! roughness by Blinn-Phong's usual match (`sqrt(2 / (Ns + 2))`), `Pr`/`Pm` (the PBR extension)
+//! roughness and metalness where given, and `map_Bump`/`norm` a normal map. Texture
+//! coordinates are flipped upright, as OBJ's run from the bottom and glTF's from the top.
+
+import std.gltf.{
+  Model,
+  Mesh,
+  Primitive,
+  Material,
+  Node,
+  Scene,
+  Image,
+  Texture,
+  TextureRef,
+  default_material,
+  no_texture,
+  Blend,
+  TRIANGLES
+}
+import std.math.{ Vec3, Quat }
+import std.collections.{ HashMap }
+import std.io.{ read_bytes }
+import std.path
+
+/// Read an `.obj` file, and the `.mtl` files and textures it names beside it.
+///
+/// # Errors
+///
+/// Why it could not be read: the file missing, or holding no faces. A missing `.mtl` or
+/// texture is not an error — its faces are drawn in glTF's default material, or untextured.
+pub let read_obj = (path: string) -> Result<Model, string> => {
+  let text = match read_bytes(path) {
+    Some(b) => b.decode_utf8(),
+    None => return Err("cannot read ${path}"),
+  }
+  let dir = path.parent().unwrap_or(".")
+  var positions: []f32 = []
+  var uvs: []f32 = []
+  var normals: []f32 = []
+  var library = Library { names: [], materials: [], images: [], textures: [] }
+  // The faces of each material in use, in the order first used, by the library's index (-1
+  // for none).
+  var groups: []Group = []
+  var current = -1
+  for raw in text.split("\n") {
+    let line = raw.trim()
+    if line.len() == 0 || line.starts_with("#") { continue }
+    let w = words(line)
+    let tag = w[0]
+    if tag == "v" && w.len() >= 4 {
+      for k in 1..<4 { positions.push(number(w[k])) }
+    } else if tag == "vt" && w.len() >= 3 {
+      uvs.push(number(w[1]))
+      uvs.push(1.0 - number(w[2]))
+    } else if tag == "vn" && w.len() >= 4 {
+      for k in 1..<4 { normals.push(number(w[k])) }
+    } else if tag == "mtllib" && w.len() >= 2 {
+      read_library(library, dir, line.slice(7, line.len()).trim())
+    } else if tag == "usemtl" && w.len() >= 2 {
+      current = library.find(line.slice(7, line.len()).trim())
+    } else if tag == "f" && w.len() >= 4 {
+      var g = -1
+      for i in 0..<groups.len() {
+        if groups[i].material == current { g = i }
+      }
+      if g < 0 {
+        groups.push(Group { material: current, corners: [] })
+        g = groups.len() - 1
+      }
+      // A fan: the first corner with each pair after it.
+      for k in 2..<(w.len() - 1) {
+        groups[g].corners.push(w[1])
+        groups[g].corners.push(w[k])
+        groups[g].corners.push(w[k + 1])
+      }
+    }
+  }
+  if groups.len() == 0 { return Err("${path} has no faces") }
+  var prims: []Primitive = []
+  for g in groups {
+    prims.push(primitive_of(g, positions, uvs, normals))
+  }
+  Ok(Model {
+    meshes: [Mesh { name: path.stem(), primitives: prims }],
+    materials: library.materials,
+    textures: library.textures,
+    images: library.images,
+    samplers: [],
+    nodes: [Node {
+      name: path.stem(),
+      children: [],
+      parent: -1,
+      mesh: 0,
+      skin: -1,
+      translation: Vec3.zero(),
+      rotation: Quat.identity(),
+      scale: Vec3.splat(1.0),
+      matrix: None,
+    }],
+    scenes: [Scene { name: "", nodes: [0] }],
+    scene: 0,
+    skins: [],
+    animations: [],
+  })
+}
+
+// The faces of one material: three corners (`v/vt/vn` words) a triangle.
+struct Group {
+  material: i64,
+  corners: []string,
+}
+
+// The materials of the `.mtl` files read so far, and the images and textures they use.
+struct Library {
+  names: []string,
+  materials: []Material,
+  images: []Image,
+  textures: []Texture,
+}
+
+impl Library {
+  // The material named `name`, or -1.
+  let find = pure (self, name: string) -> i64 => {
+    var at = -1
+    for i in 0..<self.names.len() {
+      if self.names[i] == name { at = i }
+    }
+    at
+  }
+
+  // A texture of the image file `file`, beside the `.mtl`; -1 where it cannot be read.
+  let texture_of = (self: mut, dir: string, file: string) -> i32 => {
+    let bytes = match read_bytes(dir.join(file)) {
+      Some(b) => b,
+      None => return -1,
+    }
+    let lower = file.to_ascii_lower()
+    let mime = if lower.ends_with(".png") { "image/png" } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" } else { "" }
+    self.images.push(Image { name: file, mime: mime, bytes: bytes })
+    self.textures.push(Texture { image: self.images.len() - 1, sampler: -1 })
+    i32(self.textures.len() - 1)
+  }
+}
+
+// The materials of the `.mtl` file `file`, added to `library`.
+let read_library = (library: mut Library, dir: string, file: string) -> void => {
+  let text = match read_bytes(dir.join(file)) {
+    Some(b) => b.decode_utf8(),
+    None => return,
+  }
+  for raw in text.split("\n") {
+    let line = raw.trim()
+    if line.len() == 0 || line.starts_with("#") { continue }
+    let w = words(line)
+    let tag = w[0]
+    if tag == "newmtl" && w.len() >= 2 {
+      var m = default_material()
+      m.name = line.slice(7, line.len()).trim()
+      // OBJ's materials are dielectric unless they say otherwise.
+      m.metallic = 0.0
+      m.roughness = 0.5
+      library.names.push(m.name)
+      library.materials.push(m)
+      continue
+    }
+    let last = library.materials.len() - 1
+    if last < 0 { continue }
+    var m = library.materials[last]
+    if tag == "Kd" && w.len() >= 4 {
+      m.base_color = #[number(w[1]), number(w[2]), number(w[3]), m.base_color[3]]
+    } else if tag == "d" && w.len() >= 2 {
+      m.base_color[3] = number(w[1])
+    } else if tag == "Tr" && w.len() >= 2 {
+      m.base_color[3] = 1.0 - number(w[1])
+    } else if tag == "Ke" && w.len() >= 4 {
+      m.emissive = Vec3 { x: number(w[1]), y: number(w[2]), z: number(w[3]) }
+    } else if tag == "Ns" && w.len() >= 2 {
+      m.roughness = (2.0 / (number(w[1]) + 2.0)).sqrt()
+    } else if tag == "Pr" && w.len() >= 2 {
+      m.roughness = number(w[1])
+    } else if tag == "Pm" && w.len() >= 2 {
+      m.metallic = number(w[1])
+    } else if tag == "map_Kd" {
+      m.base_color_texture = slot(library.texture_of(dir, map_file(w)))
+    } else if tag == "map_Ke" {
+      m.emissive_texture = slot(library.texture_of(dir, map_file(w)))
+      if m.emissive.x + m.emissive.y + m.emissive.z <= 0.0 { m.emissive = Vec3.splat(1.0) }
+    } else if tag == "map_Bump" || tag == "map_bump" || tag == "bump" || tag == "norm" {
+      m.normal_texture = slot(library.texture_of(dir, map_file(w)))
+    }
+    if m.base_color[3] < 1.0 { m.alpha_mode = Blend }
+    library.materials[last] = m
+  }
+}
+
+// A group's triangles as a primitive, each different corner a vertex.
+let primitive_of = pure (
+  g: Group,
+  positions: []f32,
+  uvs: []f32,
+  normals: []f32
+) -> Primitive => {
+  var seen: HashMap<string, i64> = HashMap.new()
+  var out_p: []f32 = []
+  var out_uv: []f32 = []
+  var out_n: []f32 = []
+  var indices: []u32 = []
+  var has_uv = true
+  var has_n = true
+  let vcount = positions.len() / 3
+  let tcount = uvs.len() / 2
+  let ncount = normals.len() / 3
+  for corner in g.corners {
+    match seen.get(corner) {
+      Some(i) => {
+        indices.push(u32(i))
+        continue
+      },
+      None => {},
+    }
+    let parts = corner.split("/")
+    let v = obj_index(parts[0], vcount)
+    let t = if parts.len() > 1 { obj_index(parts[1], tcount) } else { -1 }
+    let n = if parts.len() > 2 { obj_index(parts[2], ncount) } else { -1 }
+    for k in 0..<3 { out_p.push(if v >= 0 { positions[v * 3 + k] } else { 0.0 }) }
+    if t >= 0 {
+      out_uv.push(uvs[t * 2])
+      out_uv.push(uvs[t * 2 + 1])
+    } else {
+      has_uv = false
+      out_uv.push(0.0)
+      out_uv.push(0.0)
+    }
+    if n >= 0 {
+      for k in 0..<3 { out_n.push(normals[n * 3 + k]) }
+    } else {
+      has_n = false
+      for _ in 0..<3 { out_n.push(0.0) }
+    }
+    let i = out_p.len() / 3 - 1
+    seen.insert(corner, i)
+    indices.push(u32(i))
+  }
+  var lo = Vec3.zero()
+  var hi = Vec3.zero()
+  for i in 0..<(out_p.len() / 3) {
+    let p = Vec3 { x: out_p[i * 3], y: out_p[i * 3 + 1], z: out_p[i * 3 + 2] }
+    if i == 0 {
+      lo = p
+      hi = p
+    } else {
+      lo = lo.min_each(p)
+      hi = hi.max_each(p)
+    }
+  }
+  Primitive {
+    mode: TRIANGLES,
+    positions: out_p,
+    normals: if has_n { out_n } else { [] },
+    tangents: [],
+    uv0: if has_uv { out_uv } else { [] },
+    uv1: [],
+    colors: [],
+    joints: [],
+    weights: [],
+    indices: indices,
+    material: g.material,
+    min: lo,
+    max: hi,
+  }
+}
+
+// An OBJ index — from 1, or negative counting back from the last read — as one from 0, or -1.
+let obj_index = pure (word: string, count: i64) -> i64 => {
+  let i = word.parse_i64().unwrap_or(0)
+  let at = if i < 0 { count + i } else { i - 1 }
+  if at >= 0 && at < count { at } else { -1 }
+}
+
+let slot = pure (texture: i32) -> TextureRef => {
+  var t = no_texture()
+  t.texture = texture
+  t
+}
+
+// The words of a line, split at spaces and tabs.
+let words = pure (line: string) -> []string => {
+  var out: []string = []
+  for part in line.replace("\t", " ").split(" ") {
+    if part.len() > 0 { out.push(part) }
+  }
+  out
+}
+
+// A map's file: what follows its options (`-bm 1.0`, `-o 0 0 0`, `-clamp on`), spaces and all.
+let map_file = pure (w: []string) -> string => {
+  var i = 1
+  while i < w.len() && w[i].starts_with("-") && w[i].len() > 1 {
+    let option = w[i]
+    i += 1
+    if option == "-imfchan" || option == "-type" {
+      // A letter or a word, not a number.
+      i += 1
+    } else {
+      while i < w.len() - 1 && (w[i] == "on" || w[i] == "off" || w[i].parse_f64().is_some()) {
+        i += 1
+      }
+    }
+  }
+  var parts: []string = []
+  for k in i..<w.len() { parts.push(w[k]) }
+  parts.join(" ")
+}
+
+let number = pure (word: string) -> f32 => f32(word.parse_f64().unwrap_or(0.0))

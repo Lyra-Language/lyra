@@ -3697,6 +3697,9 @@ let main = () -> u8 => {
 // where they do.
 func TestRun_UiGpuEmptyClip(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -3769,6 +3772,9 @@ let main = () -> u8 => {
 // clear of it.
 func TestRun_UiGpuReadback(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -9523,6 +9529,9 @@ func TestRun_UiWindowsExample(t *testing.T) {
 // in without disturbing the first window's frames, and let go and closed, the first drawn on.
 func TestRun_UiGpuSecondWindow(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu

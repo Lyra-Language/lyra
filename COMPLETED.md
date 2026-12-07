@@ -36,6 +36,68 @@ length. Once a clause naming an earlier one could be lowered at its depth and th
   nothing to protect in any program tried (a `ref` gen whose argument the result replaces,
   elements yielded straight from it). It is kept for agreement with the sole-clause path.
 
+### 12/04/26 — A 3D viewer: `std.gltf`, `std.obj` and `bindings.gpu3d`
+
+Step 2 of Vega's 3D plan (`vega/todo.md` § 3D): `examples/gpu3d/viewer.lyra` opens a glTF, GLB
+or OBJ, turns and zooms it, and plays its clips, on SDL_GPU — Metal and Vulkan from one GLSL
+source, as step 1 made `ui.gpu`. Its frames are compared with the raylib viewer's, which gained
+a `--shot` for it.
+
+- **Everything about the model is Lyra's; the C half only draws.** `std.gltf` reads the file
+  into plain arrays (attributes flattened to `[]f32` whatever the accessor's type, stride,
+  normalization or sparse override), and poses, skins and bounds it in `pure` functions;
+  `bindings.gpu3d` keeps buffers and textures and draws the floats it is handed. So the
+  reading and the animation are tested without a GPU (`gltf_test.go` writes a GLB, a data-URI
+  `.gltf` and a `.gltf` with its `.bin`, and works out every value by hand), and the C is small.
+  `std.obj` reads into the same `Model`, so one renderer draws both.
+- **A math module first.** `std.math` had scalars only; `linear.lyra` adds `Vec3`, `Quat` and
+  a column-major `Mat4` (glTF's order, and the shaders'), with `perspective` mapping depth to
+  0–1 as Metal and Vulkan do (raylib's GL is −1–1).
+- **The lighting is the reference's GLSL, ported**, so a frame can be checked by eye against
+  it: DamagedHelmet, the Fox, CesiumMan, BoxAnimated and AlphaBlendModeTest drawn by both at
+  the reference's opening view are the same picture, ours anti-aliased (4× MSAA). The one
+  difference found is the reference's: raylib's OBJ loader draws a `d 0.5` material opaque.
+  What looked like our framing being wrong at first was the reference's own view (30° round,
+  15° down); matching its background and its 800 × 600 pixels made the frames comparable.
+- **`bindings.jpeg` moved to TurboJPEG's version 2 API.** Linking the viewer on Ubuntu failed:
+  its libturbojpeg is 2.1.5, and the `tj3` functions arrived in 3.0. The README had said
+  Debian's package was enough since the binding was written; it never was. libjpeg-turbo 3
+  keeps the version 2 API, and the helmet's JPEG textures decode byte for byte the same on the
+  Mac through it.
+- **Its tests found two of its own bugs**: an MTL map whose file has a space in its name was
+  read as its last word (`map_file` now skips the options and keeps the rest), and a GLB cut
+  inside its JSON chunk was called "a GLB whose first chunk is not its JSON".
+- **Animated materials (`KHR_animation_pointer`)**, for the sample AnimationPointerUVs, which
+  would not open: it requires `KHR_lights_punctual` (now read, below) and its one clip is 103 pointer channels into materials' texture
+  transforms, which the reader had filed as morph weights on no node. A `Pose` now carries the
+  materials, `posed` applies a pointer to a drawn slot's transform or to a factor, and
+  `draw_model` takes the pose. A Linear sample slerps only a rotation: a colour is four floats
+  too, and would otherwise have been normalized as a quaternion.
+- **A file's own lights, alone** (`KHR_lights_punctual`): asked for so a model lit by its
+  author can be seen that way. `std.gltf` reads the lights and the nodes carrying them, and
+  `placed_lights` puts each where its node's world matrix does; `draw_model`'s `own_lights`
+  hands them to `mesh.frag` as a second uniform block (at most eight), which then lights by them
+  and nothing else — no key, fill or sky, emission kept. **Their falloff is the glTF sample
+  viewer's** (colour × intensity for a directional light, over the distance squared and faded at
+  its range for the others, a spot's cone by smoothstep), with no exposure, so a file reads as
+  in other glTF viewers. **The viewer's framing scales the model, and so every distance**: a
+  point or spot light's intensity is multiplied by the scale squared and its range by the scale,
+  or a lamp framed small would be blinding. L steps viewer lights → the file's (where it has
+  some) → unlit; `--shot … --own-lights` draws a frame by them. PointLightIntensityTest,
+  DirectionalLight and LightsPunctualLamp look right by eye; no reference renderer to compare
+  against was run.
+- **Transmission refracts.** "In ABeautifulGame the pawn heads don't refract like they do in
+  the screenshots": glass balls (`KHR_materials_transmission` 1, `_volume` 0.22 thick) were
+  drawn as a blended, mostly clear surface — the raylib reference's approximation, kept for the
+  frames to match. Now as the glTF sample viewer and three.js do it: the opaque draws first,
+  copied into a mipmapped texture mid-frame, then each transmissive surface drawn opaque over
+  them, sampling that copy where its refracted ray leaves the volume. The mapping onto the
+  screen was checked by giving the pawns an index of refraction of 1, which makes them all but
+  vanish, the board's lines running straight through; Metal and Vulkan draw the same pawns, and
+  a frame with nothing transmissive is still one pass, byte for byte the frame before.
+- **Not read yet**: morph targets and cameras are passed over; KTX2 and WebP images, points and
+  lines are left out with a note the viewer prints. None is refused.
+
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
 
 The renderer's four shaders were Metal source SDL compiled at start-up, so it was macOS's

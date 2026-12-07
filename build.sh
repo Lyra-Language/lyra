@@ -190,4 +190,14 @@ else
   gpu_note="a stub liblyra-gpu.a (${gpu_err##*: })"
 fi
 
-printf 'built %s/{lyrac,lyra-lsp} %s, %s, lib/liblyra-{menubar,pty,wake,hittest,dialog,worker,audio}.a, %s, %s and %s, with std -> ../std, bindings -> ../bindings, ui -> ../ui\n' "$OUT" "$fmt_note" "$lui_note" "$imgui_note" "$accesskit_note" "$gpu_note"
+# **The C half of `bindings.gpu3d`**, into `build/lib/liblyra-gpu3d.a`: meshes drawn lit over
+# SDL3's GPU API, from the same shader toolchain's committed output (`bindings/gpu3d/build.sh`);
+# a stub without SDL3.
+gpu3d_note='lib/liblyra-gpu3d.a'
+if gpu3d_err=$("$ROOT/bindings/gpu3d/build.sh" "$OUT" 2>&1); then
+  :
+else
+  gpu3d_note="a stub liblyra-gpu3d.a (${gpu3d_err##*: })"
+fi
+
+printf 'built %s/{lyrac,lyra-lsp} %s, %s, lib/liblyra-{menubar,pty,wake,hittest,dialog,worker,audio}.a, %s, %s, %s and %s, with std -> ../std, bindings -> ../bindings, ui -> ../ui\n' "$OUT" "$fmt_note" "$lui_note" "$imgui_note" "$accesskit_note" "$gpu_note" "$gpu3d_note"

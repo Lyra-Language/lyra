@@ -511,6 +511,43 @@ UTF-8, immutable `{ptr, byte_len, rune_count}`. The language is **rune-indexed**
 
 `parse_tinyvg(bytes) -> Result<TinyVg, string>`, `pure`: a `TinyVg` is its `header` (`scale`, `encoding`, `unit_bits`, `width`, `height`), its `colors` (four `f32` channels each, as written — sRGB, or linear scRGB for `RgbaF32`) and its `commands`, a `data Command` with a variant for each of the format's ten, holding `Style`s (`Flat(index)`, `Linear`/`Radial { from, to, from_color, to_color }`), widths, points, rectangles and paths (`[]Segment`, each a `start` and `Instruction`s: an optional new line width and a `Step`). Units are `f32`, divided by their scale. Refused by name, with the byte: a custom colour encoding, a file ending before its end-of-document command, an undefined command, style or coordinate range, a colour index past the table, a polygon under three points, non-zero padding bits, a `VarUInt` past 32 bits. `tvg.render()` and `tvg.render_at(width, height)`, `pure`, draw it into a `Picture` (`width`, `height`, `rgba` as `std.png.write_png` takes it), as the format's Rendering chapter says: blending and gradients in linear light (a 2.2 power), lines with round ends and at least a pixel wide, fills by the even-odd rule. `parse_tinyvg_text(text)`, `pure`, reads the text form, `.tvgt`, into the same value, each number rounded as the binary stores it (a coordinate to the scale, a channel to its encoding), so a `.tvgt` and the `.tvg` made from it read equal; an error names its line. Tested in `cmd/lyrac/tinyvg_test.go`; `examples/ui/tinyvg.lyra` is a viewer for both.
 
+### 3D models (`std.gltf`, `std.obj`)
+
+`read_gltf(path) -> Result<Model, string>` reads a `.gltf` (its buffers and images beside it
+or in data URIs) or a `.glb`; `parse_gltf(bytes, fetch)`, `pure`, is the same over bytes, with
+`fetch` answering a relative URI. A `Model` is glTF's arrays as Lyra values — `meshes` (each
+`Primitive` with its attributes as flat `[]f32`, `joints` and `indices` as `[]u32`, whatever
+component type, normalization, stride or sparse accessor the file used), `materials`
+(metallic-roughness, with `KHR_texture_transform`, `KHR_materials_emissive_strength`, `_unlit`,
+`_transmission`, `_ior`, `_volume` and `_clearcoat` read), `textures`, `images` (their bytes, undecoded), `samplers`,
+`nodes`, `scenes`, `skins` and `animations` (each `Channel`'s keys and values as written).
+Posing is the model's methods, all `pure`: `rest_pose()`, `posed(clip, time)` (Linear with
+rotations slerped, Step, CubicSpline; held at a clip's ends), `world_matrices(pose)`,
+`joint_matrices(skin, worlds)`, and `bounds(worlds)`, skinning on the CPU where a mesh has a
+skin. A `Pose` holds the materials too (`pose.material_at(i)`): **`KHR_animation_pointer`**
+channels move a material's texture transforms (the five slots a `Material` has, numbered by
+`BASE_COLOR_SLOT` and the rest) and its base colour, emissive, metallic, roughness and emissive
+strength factors, and a node's properties; a pointer to anything else is a channel of target
+`Unread`, kept and applied to nothing. A required extension not read here (Draco, meshopt) is
+refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`
+a `Directional`, `Point` or `Spot` kind, its colour, intensity, range and cone, the
+extension's defaults filled in) and carried by nodes (`node.light`); `placed_lights(worlds)`
+gives each shown one where its node puts it, shining down the node's −Z. Morph targets and
+cameras are not read.
+
+`std.obj`'s `read_obj(path)` reads a Wavefront OBJ and its MTL files into the same `Model`: one
+mesh on one node, a primitive a material, each polygon a fan, texture coordinates flipped
+upright, and MTL's colours, `d`/`Tr`, `Ke`, `Ns`, `Pr`/`Pm` and maps as metallic-roughness.
+
+### Vectors and matrices (`std.math`)
+
+`Vec3`, `Quat` and `Mat4` (`m: [16]f32`, **column-major**, so `a * b` applies `b` first), in
+`f32`, right-handed and y up: `Vec3`'s `+`, `-`, `dot`, `cross`, `normalized`, `lerp`;
+`Quat.about(axis, angle)`, `slerp`, `rotate`, `matrix`; `Mat4`'s `*`, `point`, `direction`,
+`inverse`, `normal_matrix`, `decomposed`; and `translation`, `scaling`, `from_trs`,
+`look_at(eye, target, up)` and `perspective(fovy, aspect, near, far)`, whose depth runs 0 to 1
+as Metal's and Vulkan's do.
+
 ### Dates (`std.temporal`)
 
 After the web's **Temporal** API: a wall-clock value and an exact instant are different

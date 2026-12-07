@@ -1,0 +1,804 @@
+module std.gltf
+
+import std.json.{ parse_json, JsonValue, JsonNull }
+import std.io.{ read_bytes }
+import std.path
+import std.base64.{ decode }
+import std.math.{ Vec3, Quat, Mat4, mat4_of }
+
+/// Read a `.gltf` or `.glb` file, with the buffers and images it names beside it.
+///
+/// # Errors
+///
+/// Why it could not be read: the file or a buffer missing, the JSON not parsing, an accessor
+/// outside its buffer, or an extension the model requires that is not read here (Draco and
+/// meshopt compression).
+pub let read_gltf = (path: string) -> Result<Model, string> => {
+  let bytes = match read_bytes(path) {
+    Some(b) => b,
+    None => return Err("cannot read ${path}"),
+  }
+  let dir = path.parent().unwrap_or(".")
+  parse_gltf(
+    bytes,
+    (uri: string) -> Maybe<[]u8> => read_bytes(dir.join(percent_decoded(uri)))
+  )
+}
+
+/// A `.gltf`'s or `.glb`'s bytes read into a [Model]; `fetch` gives the bytes of a buffer or
+/// image the file names by a relative URI (a `.glb` or an embedded `.gltf` names none).
+///
+/// # Errors
+///
+/// As [read_gltf]'s, with `fetch` answering `None` for a file it cannot find.
+pub let parse_gltf = pure (
+  bytes: []u8,
+  fetch: (string) -> Maybe<[]u8>
+) -> Result<Model, string> => {
+  var text = ""
+  var bin: []u8 = []
+  if is_glb(bytes) {
+    let length = i64(u32_at(bytes, 12))
+    if u32_at(bytes, 16) != CHUNK_JSON {
+      return Err("a GLB whose first chunk is not its JSON")
+    }
+    if 20 + length > bytes.len() { return Err("a GLB whose JSON chunk runs past its end") }
+    text = bytes.slice(20, 20 + length).decode_utf8()
+    let at = 20 + length
+    if at + 8 <= bytes.len() && u32_at(bytes, at + 4) == CHUNK_BIN {
+      let n = i64(u32_at(bytes, at))
+      if at + 8 + n > bytes.len() { return Err("a GLB whose binary chunk runs past its end") }
+      bin = bytes.slice(at + 8, at + 8 + n)
+    }
+  } else {
+    text = bytes.decode_utf8()
+  }
+  let doc = match parse_json(text) {
+    Ok(d) => d,
+    Err(e) => return Err("JSON: ${e.message} at byte ${e.offset}"),
+  }
+  for e in field(doc, "extensionsRequired").elements() {
+    let name = e.as_text().unwrap_or("")
+    if !SUPPORTED_REQUIRED.contains(name) { return Err("needs ${name}, which is not read here") }
+  }
+  var buffers: [][]u8 = []
+  for b in field(doc, "buffers").elements() {
+    let uri = field(b, "uri").as_text().unwrap_or("")
+    let data = if uri == "" {
+      bin
+    } else if uri.starts_with("data:") {
+      match data_uri_bytes(uri) {
+        Some(d) => d,
+        None => return Err("a buffer's data URI does not decode"),
+      }
+    } else {
+      match fetch(uri) {
+        Some(d) => d,
+        None => return Err("cannot read the buffer ${uri}"),
+      }
+    }
+    buffers.push(data)
+  }
+  let r = Reader { doc: doc, buffers: buffers }
+  var meshes: []Mesh = []
+  for m in field(doc, "meshes").elements() {
+    var prims: []Primitive = []
+    for p in field(m, "primitives").elements() {
+      match r.primitive(p) {
+        Ok(prim) => prims.push(prim),
+        Err(why) => return Err(why),
+      }
+    }
+    meshes.push(Mesh {
+      name: field(m, "name").as_text().unwrap_or(""),
+      primitives: prims
+    })
+  }
+  var images: []Image = []
+  for im in field(doc, "images").elements() {
+    let uri = field(im, "uri").as_text().unwrap_or("")
+    var mime = field(im, "mimeType").as_text().unwrap_or("")
+    var data: []u8 = []
+    if field(im, "bufferView").as_int().is_some() {
+      data = r.view_bytes(field(im, "bufferView").as_int().unwrap_or(-1))
+    } else if uri.starts_with("data:") {
+      data = data_uri_bytes(uri).unwrap_or([])
+      if mime == "" { mime = data_uri_mime(uri) }
+    } else if uri != "" {
+      data = fetch(uri).unwrap_or([])
+    }
+    if mime == "" { mime = mime_of_name(uri) }
+    images.push(Image {
+      name: field(im, "name").as_text().unwrap_or(""),
+      mime: mime,
+      bytes: data
+    })
+  }
+  var textures: []Texture = []
+  for t in field(doc, "textures").elements() {
+    textures.push(Texture {
+      image: field(t, "source").as_int().unwrap_or(-1),
+      sampler: field(t, "sampler").as_int().unwrap_or(-1),
+    })
+  }
+  var samplers: []Sampler = []
+  for s in field(doc, "samplers").elements() {
+    samplers.push(Sampler {
+      mag_filter: field(s, "magFilter").as_int().unwrap_or(0),
+      min_filter: field(s, "minFilter").as_int().unwrap_or(0),
+      wrap_s: field(s, "wrapS").as_int().unwrap_or(REPEAT),
+      wrap_t: field(s, "wrapT").as_int().unwrap_or(REPEAT),
+    })
+  }
+  var materials: []Material = []
+  for m in field(doc, "materials").elements() { materials.push(material_of(m)) }
+  var nodes: []Node = []
+  for n in field(doc, "nodes").elements() { nodes.push(node_of(n)) }
+  for i in 0..<nodes.len() {
+    for c in nodes[i].children {
+      if c >= 0 && c < nodes.len() { nodes[c].parent = i }
+    }
+  }
+  var scenes: []Scene = []
+  for s in field(doc, "scenes").elements() {
+    scenes.push(Scene {
+      name: field(s, "name").as_text().unwrap_or(""),
+      nodes: int_list(field(s, "nodes"))
+    })
+  }
+  var skins: []Skin = []
+  for s in field(doc, "skins").elements() {
+    let joints = int_list(field(s, "joints"))
+    var binds: []Mat4 = []
+    let ibm = field(s, "inverseBindMatrices").as_int().unwrap_or(-1)
+    let ibm_floats = if ibm >= 0 { r.floats(ibm).0 } else { [] }
+    for j in 0..<joints.len() {
+      if (j + 1) * 16 <= ibm_floats.len() {
+        var m: [16]f32 = #[0.0; 16]
+        for k in 0..<16 { m[k] = ibm_floats[j * 16 + k] }
+        binds.push(mat4_of(m))
+      } else {
+        binds.push(Mat4.identity())
+      }
+    }
+    skins.push(Skin {
+      name: field(s, "name").as_text().unwrap_or(""),
+      joints: joints,
+      inverse_binds: binds
+    })
+  }
+  var animations: []Animation = []
+  for a in field(doc, "animations").elements() { animations.push(r.animation(a)) }
+  let scene_count = field(doc, "scenes").elements().len()
+  let scene = field(doc, "scene").as_int().unwrap_or(if scene_count > 0 { 0 } else { -1 })
+  Ok(Model {
+    meshes: meshes,
+    materials: materials,
+    textures: textures,
+    images: images,
+    samplers: samplers,
+    nodes: nodes,
+    scenes: scenes,
+    scene: scene,
+    skins: skins,
+    animations: animations,
+    lights: field(
+      field(field(doc, "extensions"), "KHR_lights_punctual"),
+      "lights"
+    ).elements().map(
+      light_of
+    ),
+  })
+}
+
+// A `KHR_lights_punctual` light, its defaults the extension's: white, intensity 1, no range, a
+// spot's cone 0 to π/4.
+let light_of = pure (l: JsonValue) -> Light => {
+  let c = field(l, "color")
+  let spot = field(l, "spot")
+  Light {
+    name: field(l, "name").as_text().unwrap_or(""),
+    kind: match field(l, "type").as_text().unwrap_or("") {
+      "directional" => Directional,
+      "spot" => Spot,
+      _ => Point,
+    },
+    color: Vec3 {
+      x: number_at(c, 0, 1.0),
+      y: number_at(c, 1, 1.0),
+      z: number_at(c, 2, 1.0)
+    },
+    intensity: f32(field(l, "intensity").as_number().unwrap_or(1.0)),
+    range: f32(field(l, "range").as_number().unwrap_or(0.0)),
+    inner_cone: f32(field(spot, "innerConeAngle").as_number().unwrap_or(0.0)),
+    outer_cone: f32(field(spot, "outerConeAngle").as_number().unwrap_or(0.7853982)),
+  }
+}
+
+// What a `KHR_animation_pointer` pointer moves: (node, material, target), -1 for neither.
+let pointer_target = pure (pointer: string) -> (i64, i64, Target) => {
+  let parts = pointer.split("/")
+  if parts.len() < 4 || parts[0] != "" { return (-1, -1, Unread) }
+  let index = parts[2].parse_i64().unwrap_or(-1)
+  if index < 0 { return (-1, -1, Unread) }
+  var rest: []string = []
+  for k in 3..<parts.len() { rest.push(parts[k]) }
+  let property = rest.join("/")
+  if parts[1] == "nodes" {
+    return match property {
+      "translation" => (index, -1, Translation),
+      "rotation" => (index, -1, Rotation),
+      "scale" => (index, -1, Scale),
+      "weights" => (index, -1, Weights),
+      _ => (-1, -1, Unread),
+    }
+  }
+  if parts[1] != "materials" { return (-1, -1, Unread) }
+  let factor = match property {
+    "pbrMetallicRoughness/baseColorFactor" => BaseColorFactor,
+    "pbrMetallicRoughness/metallicFactor" => MetallicFactor,
+    "pbrMetallicRoughness/roughnessFactor" => RoughnessFactor,
+    "emissiveFactor" => EmissiveFactor,
+    "extensions/KHR_materials_emissive_strength/emissiveStrength" => EmissiveStrength,
+    _ => Unread,
+  }
+  match factor {
+    Unread => {},
+    _ => return (-1, index, factor),
+  }
+  let transform = "/extensions/KHR_texture_transform/"
+  for slot in 0..<TEXTURE_PATHS.len() {
+    let base = "${TEXTURE_PATHS[slot]}${transform}"
+    if property.starts_with(base) {
+      return match property.slice(base.len(), property.len()) {
+        "offset" => (-1, index, TextureOffset(slot)),
+        "rotation" => (-1, index, TextureRotation(slot)),
+        "scale" => (-1, index, TextureScale(slot)),
+        _ => (-1, -1, Unread),
+      }
+    }
+  }
+  (-1, -1, Unread)
+}
+
+// Each texture slot's path inside a material, in [BASE_COLOR_SLOT]'s order.
+const TEXTURE_PATHS: []string = [
+  "pbrMetallicRoughness/baseColorTexture",
+  "pbrMetallicRoughness/metallicRoughnessTexture",
+  "normalTexture",
+  "occlusionTexture",
+  "emissiveTexture",
+]
+
+/// The extensions a file may require that this reader honours (or may ignore and still draw
+/// rightly).
+const SUPPORTED_REQUIRED: []string = [
+  "KHR_texture_transform",
+  "KHR_materials_unlit",
+  "KHR_materials_emissive_strength",
+  "KHR_mesh_quantization",
+  "KHR_animation_pointer",
+  "KHR_lights_punctual",
+]
+
+const GLB_MAGIC: u32 = 1179937895 // "glTF"
+const CHUNK_JSON: u32 = 1313821514 // "JSON"
+const CHUNK_BIN: u32 = 5130562 // "BIN\0"
+
+// The document and its buffers, for decoding accessors.
+struct Reader {
+  doc: JsonValue,
+  buffers: [][]u8,
+}
+
+impl Reader {
+  // A primitive's attributes, decoded.
+  let primitive = pure (self, p: JsonValue) -> Result<Primitive, string> => {
+    let attrs = field(p, "attributes")
+    if field(field(p, "extensions"), "KHR_draco_mesh_compression") != JsonNull {
+      return Err("Draco-compressed meshes are not read here")
+    }
+    let positions = self.attribute(attrs, "POSITION", 3)
+    let count = positions.len() / 3
+    var colors = self.attribute(attrs, "COLOR_0", 4)
+    let color_width = self.width_of(field(attrs, "COLOR_0").as_int().unwrap_or(-1))
+    if color_width == 3 { colors = with_alpha(colors) }
+    let index_at = field(p, "indices").as_int().unwrap_or(-1)
+    var indices: []u32 = []
+    if index_at >= 0 {
+      indices = self.ints(index_at)
+    } else {
+      for i in 0..<count { indices.push(u32(i)) }
+    }
+    var lo = Vec3.splat(0.0)
+    var hi = Vec3.splat(0.0)
+    if count > 0 {
+      lo = Vec3 { x: positions[0], y: positions[1], z: positions[2] }
+      hi = lo
+      for i in 1..<count {
+        let v = Vec3 {
+          x: positions[i * 3],
+          y: positions[i * 3 + 1],
+          z: positions[i * 3 + 2]
+        }
+        lo = lo.min_each(v)
+        hi = hi.max_each(v)
+      }
+    }
+    Ok(Primitive {
+      mode: field(p, "mode").as_int().unwrap_or(TRIANGLES),
+      positions: positions,
+      normals: self.attribute(attrs, "NORMAL", 3),
+      tangents: self.attribute(attrs, "TANGENT", 4),
+      uv0: self.attribute(attrs, "TEXCOORD_0", 2),
+      uv1: self.attribute(attrs, "TEXCOORD_1", 2),
+      colors: colors,
+      joints: self.ints_of(attrs, "JOINTS_0"),
+      weights: self.attribute(attrs, "WEIGHTS_0", 4),
+      indices: indices,
+      material: field(p, "material").as_int().unwrap_or(-1),
+      min: lo,
+      max: hi,
+    })
+  }
+
+  // An attribute as floats, or empty when the primitive has none (or it is not `width` wide,
+  // but for a colour, which may be three).
+  let attribute = pure (self, attrs: JsonValue, name: string, width: i64) -> []f32 => {
+    let at = field(attrs, name).as_int().unwrap_or(-1)
+    if at < 0 { return [] }
+    let (values, w) = self.floats(at)
+    if w != width && !(name == "COLOR_0" && w == 3) { return [] }
+    values
+  }
+
+  let ints_of = pure (self, attrs: JsonValue, name: string) -> []u32 => {
+    let at = field(attrs, name).as_int().unwrap_or(-1)
+    if at < 0 { [] } else { self.ints(at) }
+  }
+
+  // How many components accessor `i`'s elements have.
+  let width_of = pure (self, i: i64) -> i64 => {
+    let a = field(self.doc, "accessors").element(i).unwrap_or(JsonNull)
+    components_of(field(a, "type").as_text().unwrap_or("SCALAR"))
+  }
+
+  // Accessor `i` as floats, normalized integers scaled to 0–1 (or -1–1), and how many make
+  // one element.
+  let floats = pure (self, i: i64) -> ([]f32, i64) => {
+    let a = field(self.doc, "accessors").element(i).unwrap_or(JsonNull)
+    let width = components_of(field(a, "type").as_text().unwrap_or("SCALAR"))
+    let count = field(a, "count").as_int().unwrap_or(0)
+    let kind = field(a, "componentType").as_int().unwrap_or(FLOAT)
+    let normalized = field(a, "normalized").as_bool().unwrap_or(false)
+    var out: []f32 = [0.0; count * width]
+    let view = field(a, "bufferView").as_int().unwrap_or(-1)
+    if view >= 0 {
+      let (bytes, stride) = self.view_and_stride(view)
+      let size = component_size(kind)
+      let step = if stride > 0 { stride } else { size * width }
+      let start = field(a, "byteOffset").as_int().unwrap_or(0)
+      for e in 0..<count {
+        for c in 0..<width {
+          let at = start + e * step + c * size
+          if at + size <= bytes.len() {
+            out[e * width + c] = component(bytes, at, kind, normalized)
+          }
+        }
+      }
+    }
+    let sparse = field(a, "sparse")
+    if sparse != JsonNull {
+      let n = field(sparse, "count").as_int().unwrap_or(0)
+      let idx = field(sparse, "indices")
+      let vals = field(sparse, "values")
+      let ib = self.view_bytes(field(idx, "bufferView").as_int().unwrap_or(-1))
+      let io = field(idx, "byteOffset").as_int().unwrap_or(0)
+      let ik = field(idx, "componentType").as_int().unwrap_or(UNSIGNED_INT)
+      let vb = self.view_bytes(field(vals, "bufferView").as_int().unwrap_or(-1))
+      let vo = field(vals, "byteOffset").as_int().unwrap_or(0)
+      let size = component_size(kind)
+      for s in 0..<n {
+        let at = io + s * component_size(ik)
+        if at + component_size(ik) > ib.len() { break }
+        let e = component(ib, at, ik, false).round()
+        if e < 0 || e >= count { continue }
+        for c in 0..<width {
+          let v = vo + (s * width + c) * size
+          if v + size <= vb.len() {
+            out[e * width + c] = component(vb, v, kind, normalized)
+          }
+        }
+      }
+    }
+    (out, width)
+  }
+
+  // Accessor `i` as unsigned integers: indices, or joints.
+  let ints = pure (self, i: i64) -> []u32 => {
+    let a = field(self.doc, "accessors").element(i).unwrap_or(JsonNull)
+    let kind = field(a, "componentType").as_int().unwrap_or(UNSIGNED_INT)
+    if kind == FLOAT {
+      var out: []u32 = []
+      for f in self.floats(i).0 { out.push(u32(f.round())) }
+      return out
+    }
+    let width = components_of(field(a, "type").as_text().unwrap_or("SCALAR"))
+    let count = field(a, "count").as_int().unwrap_or(0)
+    var out: []u32 = [0; count * width]
+    let view = field(a, "bufferView").as_int().unwrap_or(-1)
+    if view < 0 { return out }
+    let (bytes, stride) = self.view_and_stride(view)
+    let size = component_size(kind)
+    let step = if stride > 0 { stride } else { size * width }
+    let start = field(a, "byteOffset").as_int().unwrap_or(0)
+    for e in 0..<count {
+      for c in 0..<width {
+        let at = start + e * step + c * size
+        if at + size > bytes.len() { continue }
+        out[e * width + c] = if size == 1 {
+          u32(bytes[at])
+        } else if size == 2 {
+          u32(u16_at(bytes, at))
+        } else {
+          u32_at(bytes, at)
+        }
+      }
+    }
+    out
+  }
+
+  // A buffer view's bytes and its stride (0 for packed).
+  let view_and_stride = pure (self, i: i64) -> ([]u8, i64) => {
+    let v = field(self.doc, "bufferViews").element(i).unwrap_or(JsonNull)
+    (self.view_bytes(i), field(v, "byteStride").as_int().unwrap_or(0))
+  }
+
+  // A buffer view's bytes, or none where it is out of its buffer.
+  let view_bytes = pure (self, i: i64) -> []u8 => {
+    let none: []u8 = []
+    let v = match field(self.doc, "bufferViews").element(i) {
+      Some(v) => v,
+      None => return none,
+    }
+    let b = field(v, "buffer").as_int().unwrap_or(-1)
+    if b < 0 || b >= self.buffers.len() { return none }
+    let start = field(v, "byteOffset").as_int().unwrap_or(0)
+    let length = field(v, "byteLength").as_int().unwrap_or(0)
+    if start < 0 || length < 0 || start + length > self.buffers[b].len() { return none }
+    self.buffers[b].slice(start, start + length)
+  }
+
+  // A clip: each channel with its sampler's keys.
+  let animation = pure (self, a: JsonValue) -> Animation => {
+    let samplers = field(a, "samplers").elements()
+    var channels: []Channel = []
+    var duration: f32 = 0.0
+    for c in field(a, "channels").elements() {
+      let target = field(c, "target")
+      let path = field(target, "path").as_text().unwrap_or("")
+      let s = field(c, "sampler").as_int().unwrap_or(-1)
+      if s < 0 || s >= samplers.len() { continue }
+      let sampler = samplers[s]
+      let times = self.floats(field(sampler, "input").as_int().unwrap_or(-1)).0
+      let values = self.floats(field(sampler, "output").as_int().unwrap_or(-1)).0
+      let interpolation = match field(
+        sampler,
+        "interpolation"
+      ).as_text().unwrap_or("LINEAR") {
+        "STEP" => Step,
+        "CUBICSPLINE" => CubicSpline,
+        _ => Linear,
+      }
+      let pointer = if path == "pointer" {
+        field(
+          field(field(target, "extensions"), "KHR_animation_pointer"),
+          "pointer"
+        ).as_text(
+        ).unwrap_or("")
+      } else { "" }
+      let (node, material, kind) = if path == "pointer" {
+        pointer_target(pointer)
+      } else {
+        (field(target, "node").as_int().unwrap_or(-1), -1, match path {
+          "translation" => Translation,
+          "rotation" => Rotation,
+          "scale" => Scale,
+          "weights" => Weights,
+          _ => Unread,
+        })
+      }
+      if times.len() > 0 && times[times.len() - 1] > duration { duration = times[times.len() - 1] }
+      channels.push(Channel {
+        node: node,
+        material: material,
+        target: kind,
+        pointer: pointer,
+        interpolation: interpolation,
+        times: times,
+        values: values,
+      })
+    }
+    Animation {
+      name: field(a, "name").as_text().unwrap_or(""),
+      channels: channels,
+      duration: duration
+    }
+  }
+}
+
+let material_of = pure (m: JsonValue) -> Material => {
+  var out = default_material()
+  out.name = field(m, "name").as_text().unwrap_or("")
+  let pbr = field(m, "pbrMetallicRoughness")
+  let c = field(pbr, "baseColorFactor")
+  out.base_color = #[
+    number_at(c, 0, 1.0),
+    number_at(c, 1, 1.0),
+    number_at(c, 2, 1.0),
+    number_at(c, 3, 1.0)
+  ]
+  out.base_color_texture = texture_ref(field(pbr, "baseColorTexture"), "")
+  out.metallic = f32(field(pbr, "metallicFactor").as_number().unwrap_or(1.0))
+  out.roughness = f32(field(pbr, "roughnessFactor").as_number().unwrap_or(1.0))
+  out.metallic_roughness_texture = texture_ref(field(pbr, "metallicRoughnessTexture"), "")
+  out.normal_texture = texture_ref(field(m, "normalTexture"), "scale")
+  out.occlusion_texture = texture_ref(field(m, "occlusionTexture"), "strength")
+  let e = field(m, "emissiveFactor")
+  out.emissive = Vec3 {
+    x: number_at(e, 0, 0.0),
+    y: number_at(e, 1, 0.0),
+    z: number_at(e, 2, 0.0)
+  }
+  out.emissive_texture = texture_ref(field(m, "emissiveTexture"), "")
+  out.alpha_mode = match field(m, "alphaMode").as_text().unwrap_or("OPAQUE") {
+    "MASK" => Mask,
+    "BLEND" => Blend,
+    _ => Opaque,
+  }
+  out.alpha_cutoff = f32(field(m, "alphaCutoff").as_number().unwrap_or(0.5))
+  out.double_sided = field(m, "doubleSided").as_bool().unwrap_or(false)
+  let ext = field(m, "extensions")
+  out.unlit = field(ext, "KHR_materials_unlit") != JsonNull
+  out.emissive_strength = f32(field(
+    field(ext, "KHR_materials_emissive_strength"),
+    "emissiveStrength"
+  )
+      .as_number().unwrap_or(1.0))
+  out.transmission = f32(field(
+    field(ext, "KHR_materials_transmission"),
+    "transmissionFactor"
+  )
+      .as_number().unwrap_or(0.0))
+  out.ior = f32(field(field(ext, "KHR_materials_ior"), "ior").as_number().unwrap_or(1.5))
+  let volume = field(ext, "KHR_materials_volume")
+  out.thickness = f32(field(volume, "thicknessFactor").as_number().unwrap_or(0.0))
+  let a = field(volume, "attenuationColor")
+  out.attenuation_color = Vec3 {
+    x: number_at(a, 0, 1.0),
+    y: number_at(a, 1, 1.0),
+    z: number_at(a, 2, 1.0)
+  }
+  out.attenuation_distance = f32(field(
+    volume,
+    "attenuationDistance"
+  ).as_number().unwrap_or(0.0))
+  let coat = field(ext, "KHR_materials_clearcoat")
+  out.clearcoat = f32(field(coat, "clearcoatFactor").as_number().unwrap_or(0.0))
+  out.clearcoat_roughness = f32(field(
+    coat,
+    "clearcoatRoughnessFactor"
+  ).as_number().unwrap_or(0.0))
+  out
+}
+
+// A material's texture slot: its index, coordinate set and transform, and `strength_key`'s
+// value (a normal texture's `scale`, an occlusion texture's `strength`).
+let texture_ref = pure (t: JsonValue, strength_key: string) -> TextureRef => {
+  var out = no_texture()
+  if t == JsonNull { return out }
+  out.texture = i32(field(t, "index").as_int().unwrap_or(-1))
+  out.uv_set = i32(field(t, "texCoord").as_int().unwrap_or(0))
+  if strength_key != "" {
+    out.strength = f32(field(t, strength_key).as_number().unwrap_or(1.0))
+  }
+  let tr = field(field(t, "extensions"), "KHR_texture_transform")
+  if tr != JsonNull {
+    let off = field(tr, "offset")
+    let sc = field(tr, "scale")
+    out.offset_x = number_at(off, 0, 0.0)
+    out.offset_y = number_at(off, 1, 0.0)
+    out.rotation = f32(field(tr, "rotation").as_number().unwrap_or(0.0))
+    out.scale_x = number_at(sc, 0, 1.0)
+    out.scale_y = number_at(sc, 1, 1.0)
+    match field(tr, "texCoord").as_int() {
+      Some(k) => { out.uv_set = i32(k) },
+      None => {},
+    }
+  }
+  out
+}
+
+let node_of = pure (n: JsonValue) -> Node => {
+  let t = field(n, "translation")
+  let r = field(n, "rotation")
+  let s = field(n, "scale")
+  let m = field(n, "matrix")
+  var matrix: Maybe<Mat4> = None
+  if m.elements().len() == 16 {
+    var a: [16]f32 = #[0.0; 16]
+    for k in 0..<16 { a[k] = number_at(m, k, 0.0) }
+    matrix = Some(mat4_of(a))
+  }
+  Node {
+    name: field(n, "name").as_text().unwrap_or(""),
+    children: int_list(field(n, "children")),
+    parent: -1,
+    mesh: field(n, "mesh").as_int().unwrap_or(-1),
+    skin: field(n, "skin").as_int().unwrap_or(-1),
+    translation: Vec3 {
+      x: number_at(t, 0, 0.0),
+      y: number_at(t, 1, 0.0),
+      z: number_at(t, 2, 0.0)
+    },
+    rotation: Quat {
+      x: number_at(r, 0, 0.0),
+      y: number_at(r, 1, 0.0),
+      z: number_at(r, 2, 0.0),
+      w: number_at(r, 3, 1.0)
+    },
+    scale: Vec3 {
+      x: number_at(s, 0, 1.0),
+      y: number_at(s, 1, 1.0),
+      z: number_at(s, 2, 1.0)
+    },
+    matrix: matrix,
+    light: field(
+      field(field(n, "extensions"), "KHR_lights_punctual"),
+      "light"
+    ).as_int().unwrap_or(
+      -1
+    ),
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Bytes and JSON
+// ---------------------------------------------------------------------------------------
+
+const BYTE: i64 = 5120
+const UNSIGNED_BYTE: i64 = 5121
+const SHORT: i64 = 5122
+const UNSIGNED_SHORT: i64 = 5123
+const UNSIGNED_INT: i64 = 5125
+const FLOAT: i64 = 5126
+
+let component_size = pure noalloc (kind: i64) -> i64 =>
+  if kind == BYTE || kind == UNSIGNED_BYTE { 1 } else if kind == SHORT || kind == UNSIGNED_SHORT { 2 } else { 4 }
+
+let components_of = pure noalloc (t: string) -> i64 => match t {
+  "VEC2" => 2,
+  "VEC3" => 3,
+  "VEC4" => 4,
+  "MAT2" => 4,
+  "MAT3" => 9,
+  "MAT4" => 16,
+  _ => 1,
+}
+
+// One component at `at` as a float: a normalized integer scaled as glTF says.
+let component = pure noalloc (b: []u8, at: i64, kind: i64, normalized: bool) -> f32 => {
+  if kind == FLOAT { return u32_at(b, at).f32_from_bits() }
+  if kind == UNSIGNED_BYTE {
+    let v = f32(b[at])
+    return if normalized { v / 255.0 } else { v }
+  }
+  if kind == BYTE {
+    let raw = i64(b[at])
+    let v = f32(if raw >= 128 { raw - 256 } else { raw })
+    return if normalized { if v / 127.0 < -1.0 { -1.0 } else { v / 127.0 } } else { v }
+  }
+  if kind == UNSIGNED_SHORT {
+    let v = f32(u16_at(b, at))
+    return if normalized { v / 65535.0 } else { v }
+  }
+  if kind == SHORT {
+    let raw = i64(u16_at(b, at))
+    let v = f32(if raw >= 32768 { raw - 65536 } else { raw })
+    return if normalized { if v / 32767.0 < -1.0 { -1.0 } else { v / 32767.0 } } else { v }
+  }
+  f32(u32_at(b, at))
+}
+
+let u16_at = pure noalloc (b: []u8, at: i64) -> u16 => u16(b[at]) | (u16(b[at + 1]) << 8)
+
+let u32_at = pure noalloc (b: []u8, at: i64) -> u32 =>
+  u32(b[at]) | (u32(b[at + 1]) << 8) | (u32(b[at + 2]) << 16) | (u32(b[at + 3]) << 24)
+
+let is_glb = pure noalloc (b: []u8) -> bool => b.len() >= 20 && u32_at(b, 0) == GLB_MAGIC
+
+let with_alpha = pure (rgb: []f32) -> []f32 => {
+  var out: []f32 = []
+  for i in 0..<(rgb.len() / 3) {
+    out.push(rgb[i * 3])
+    out.push(rgb[i * 3 + 1])
+    out.push(rgb[i * 3 + 2])
+    out.push(1.0)
+  }
+  out
+}
+
+let field = pure (v: JsonValue, key: string) -> JsonValue =>
+  v.field(key).unwrap_or(JsonNull)
+
+let number_at = pure (v: JsonValue, i: i64, fallback: f32) -> f32 => match v.element(i) {
+  Some(x) => match x.as_number() {
+    Some(n) => f32(n),
+    None => fallback,
+  },
+  None => fallback,
+}
+
+let int_list = pure (v: JsonValue) -> []i64 => {
+  var out: []i64 = []
+  for e in v.elements() { out.push(e.as_int().unwrap_or(-1)) }
+  out
+}
+
+// The bytes of a `data:…;base64,…` URI.
+let data_uri_bytes = pure (uri: string) -> Maybe<[]u8> => match uri.index(",") {
+  Some(comma) => match decode(uri.slice(comma + 1, uri.len())) {
+    Ok(b) => Some(b),
+    Err(_) => None,
+  },
+  None => None,
+}
+
+let data_uri_mime = pure (uri: string) -> string => match uri.index(";") {
+  Some(semi) => uri.slice(5, semi),
+  None => "",
+}
+
+let mime_of_name = pure (uri: string) -> string => {
+  let lower = uri.to_ascii_lower()
+  if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if lower.ends_with(".png") {
+    "image/png"
+  } else if lower.ends_with(".webp") {
+    "image/webp"
+  } else if lower.ends_with(".ktx2") {
+    "image/ktx2"
+  } else {
+    ""
+  }
+}
+
+// A URI's `%xx` escapes decoded, for a file name with spaces.
+let percent_decoded = pure (uri: string) -> string => {
+  if !uri.contains("%") { return uri }
+  let b = uri.encode_utf8()
+  var out: []u8 = []
+  var i = 0
+  while i < b.len() {
+    if b[i] == 37 && i + 2 < b.len() && hex(b[i + 1]) >= 0 && hex(b[i + 2]) >= 0 {
+      out.push(u8(hex(b[i + 1]) * 16 + hex(b[i + 2])))
+      i += 3
+    } else {
+      out.push(b[i])
+      i += 1
+    }
+  }
+  out.decode_utf8()
+}
+
+let hex = pure noalloc (c: u8) -> i64 =>
+  if c >= 48 && c <= 57 {
+    i64(c) - 48
+  } else if c >= 97 && c <= 102 {
+    i64(c) - 87
+  } else if c >= 65 && c <= 70 {
+    i64(c) - 55
+  } else {
+    -1
+  }

@@ -1,0 +1,311 @@
+module std.gltf
+
+import std.math.{ Vec3, Quat, Mat4, from_trs }
+
+/// Each node's translation, rotation and scale at a moment, and each material: the file's,
+/// with a clip's channels over them.
+pub struct Pose {
+  translations: []Vec3,
+  rotations: []Quat,
+  scales: []Vec3,
+  materials: []Material,
+}
+
+impl Pose {
+  /// Material `i` as posed, or glTF's default material for -1 (a primitive naming none).
+  pub let material_at = pure (self, i: i64) -> Material =>
+    if i >= 0 && i < self.materials.len() { self.materials[i] } else { default_material() }
+}
+
+impl Model {
+  /// The nodes as the file places them.
+  pub let rest_pose = pure (self) -> Pose => {
+    var t: []Vec3 = []
+    var r: []Quat = []
+    var s: []Vec3 = []
+    for n in self.nodes {
+      t.push(n.translation)
+      r.push(n.rotation)
+      s.push(n.scale)
+    }
+    Pose { translations: t, rotations: r, scales: s, materials: self.materials }
+  }
+
+  /// The rest pose with clip `clip` applied at `time` seconds (held at its ends; a looping
+  /// player wraps the time itself). A clip the model lacks leaves the rest pose.
+  pub let posed = pure (self, clip: i64, time: f32) -> Pose => {
+    var pose = self.rest_pose()
+    if clip < 0 || clip >= self.animations.len() { return pose }
+    for c in self.animations[clip].channels {
+      if c.material >= 0 {
+        if c.material < pose.materials.len() {
+          pose.materials[c.material] = posed_material(pose.materials[c.material], c, time)
+        }
+        continue
+      }
+      if c.node < 0 || c.node >= self.nodes.len() { continue }
+      match c.target {
+        Translation => { pose.translations[c.node] = vec3_of(sample(c, time, 3)) },
+        Scale => { pose.scales[c.node] = vec3_of(sample(c, time, 3)) },
+        Rotation => {
+          let v = sample(c, time, 4)
+          pose.rotations[c.node] = Quat {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+            w: v[3]
+          }.normalized()
+        },
+        _ => {},
+      }
+    }
+    pose
+  }
+
+  /// The lights the shown nodes carry, placed by `worlds` (its nodes' world matrices,
+  /// [world_matrices]): each at its node's origin, shining down the node's -Z.
+  pub let placed_lights = pure (self, worlds: []Mat4) -> []PlacedLight => {
+    var out: []PlacedLight = []
+    for n in self.shown_nodes() {
+      let i = self.nodes[n].light
+      if i < 0 || i >= self.lights.len() || n >= worlds.len() { continue }
+      let w = worlds[n]
+      out.push(PlacedLight {
+        light: self.lights[i],
+        position: w.point(Vec3.zero()),
+        direction: w.direction(Vec3 { x: 0.0, y: 0.0, z: -1.0 }).normalized(),
+      })
+    }
+    out
+  }
+
+  /// Every node's world transform under `pose`: its own, then its parent's and so up.
+  pub let world_matrices = pure (self, pose: Pose) -> []Mat4 => {
+    var worlds: []Mat4 = [Mat4.identity(); self.nodes.len()]
+    for i in self.parents_first() {
+      let node = self.nodes[i]
+      let local = match node.matrix {
+        Some(m) => m,
+        None => from_trs(pose.translations[i], pose.rotations[i], pose.scales[i]),
+      }
+      worlds[i] = if node.parent < 0 { local } else { worlds[node.parent] * local }
+    }
+    worlds
+  }
+
+  /// Skin `skin`'s joint matrices under `worlds`: each joint's world transform times its
+  /// inverse bind matrix. A skinned mesh is drawn by these alone — glTF ignores its own
+  /// node's transform.
+  pub let joint_matrices = pure (self, skin: i64, worlds: []Mat4) -> []Mat4 => {
+    var out: []Mat4 = []
+    if skin < 0 || skin >= self.skins.len() { return out }
+    let s = self.skins[skin]
+    for j in 0..<s.joints.len() {
+      let node = s.joints[j]
+      let world = if node >= 0 && node < worlds.len() { worlds[node] } else { Mat4.identity() }
+      out.push(world * s.inverse_binds[j])
+    }
+    out
+  }
+
+  /// The shown scene's bounds under `worlds`, every vertex placed as it is drawn — skinned
+  /// ones by their joints — or `None` for a scene of no geometry.
+  pub let bounds = pure (self, worlds: []Mat4) -> Maybe<(Vec3, Vec3)> => {
+    var lo = Vec3.zero()
+    var hi = Vec3.zero()
+    var any = false
+    for n in self.shown_nodes() {
+      let node = self.nodes[n]
+      if node.mesh < 0 || node.mesh >= self.meshes.len() { continue }
+      let joints = self.joint_matrices(node.skin, worlds)
+      for p in self.meshes[node.mesh].primitives {
+        let skinned = joints.len() > 0 && p.joints.len() == p.positions.len() / 3 * 4 &&
+          p.weights.len() == p.joints.len()
+        if !skinned {
+          // The box's corners are enough for a rigid mesh.
+          for k in 0..<8 {
+            let c = Vec3 {
+              x: if (k & 1) == 0 { p.min.x } else { p.max.x },
+              y: if (k & 2) == 0 { p.min.y } else { p.max.y },
+              z: if (k & 4) == 0 { p.min.z } else { p.max.z },
+            }
+            let w = worlds[n].point(c)
+            if !any {
+              lo = w
+              hi = w
+              any = true
+            } else {
+              lo = lo.min_each(w)
+              hi = hi.max_each(w)
+            }
+          }
+          continue
+        }
+        for v in 0..<(p.positions.len() / 3) {
+          let w = skin_point(p, v, joints)
+          if !any {
+            lo = w
+            hi = w
+            any = true
+          } else {
+            lo = lo.min_each(w)
+            hi = hi.max_each(w)
+          }
+        }
+      }
+    }
+    if any { Some((lo, hi)) } else { None }
+  }
+
+  // Every node, each after its parent: the parentless ones, then their children.
+  let parents_first = pure (self) -> []i64 => {
+    var out: []i64 = []
+    for i in 0..<self.nodes.len() {
+      if self.nodes[i].parent < 0 { out.push(i) }
+    }
+    var k = 0
+    while k < out.len() {
+      for c in self.nodes[out[k]].children {
+        if c >= 0 && c < self.nodes.len() && self.nodes[c].parent == out[k] { out.push(c) }
+      }
+      k += 1
+    }
+    out
+  }
+}
+
+/// Vertex `v` of `p` placed by `joints`, its four weights blending them.
+pub let skin_point = pure (p: Primitive, v: i64, joints: []Mat4) -> Vec3 => {
+  let pos = Vec3 {
+    x: p.positions[v * 3],
+    y: p.positions[v * 3 + 1],
+    z: p.positions[v * 3 + 2]
+  }
+  var sum = Vec3.zero()
+  var total: f32 = 0.0
+  for k in 0..<4 {
+    let w = p.weights[v * 4 + k]
+    let j = i64(p.joints[v * 4 + k])
+    if w <= 0.0 || j >= joints.len() { continue }
+    sum = sum + joints[j].point(pos).scaled(w)
+    total += w
+  }
+  if total > 0.0 { sum.scaled(1.0 / total) } else { pos }
+}
+
+// Material `m` with channel `c`'s property set to its value at `time`.
+let posed_material = pure (m: ref Material, c: Channel, time: f32) -> Material => {
+  var out = m
+  match c.target {
+    TextureOffset(slot) => {
+      let v = sample(c, time, 2)
+      var t = m.texture_in(slot)
+      t.offset_x = v[0]
+      t.offset_y = v[1]
+      out = m.with_texture(slot, t)
+    },
+    TextureRotation(slot) => {
+      var t = m.texture_in(slot)
+      t.rotation = sample(c, time, 1)[0]
+      out = m.with_texture(slot, t)
+    },
+    TextureScale(slot) => {
+      let v = sample(c, time, 2)
+      var t = m.texture_in(slot)
+      t.scale_x = v[0]
+      t.scale_y = v[1]
+      out = m.with_texture(slot, t)
+    },
+    BaseColorFactor => {
+      let v = sample(c, time, 4)
+      out.base_color = #[v[0], v[1], v[2], v[3]]
+    },
+    EmissiveFactor => { out.emissive = vec3_of(sample(c, time, 3)) },
+    MetallicFactor => { out.metallic = sample(c, time, 1)[0] },
+    RoughnessFactor => { out.roughness = sample(c, time, 1)[0] },
+    EmissiveStrength => { out.emissive_strength = sample(c, time, 1)[0] },
+    _ => {},
+  }
+  out
+}
+
+// Channel `c` at `time`: `width` floats, between the keys around it as its interpolation says.
+let sample = pure (c: Channel, time: f32, width: i64) -> []f32 => {
+  let n = c.times.len()
+  var out: []f32 = [0.0; width]
+  if n == 0 { return out }
+  let cubic = match c.interpolation {
+    CubicSpline => true,
+    _ => false,
+  }
+  // A cubic key is three values: in tangent, value, out tangent.
+  let stride = if cubic { width * 3 } else { width }
+  let value_at = if cubic { width } else { 0 }
+  if c.values.len() < n * stride { return out }
+  if time <= c.times[0] || n == 1 {
+    for k in 0..<width { out[k] = c.values[value_at + k] }
+    return out
+  }
+  if time >= c.times[n - 1] {
+    for k in 0..<width { out[k] = c.values[(n - 1) * stride + value_at + k] }
+    return out
+  }
+  var i = 0
+  while i + 1 < n && c.times[i + 1] <= time { i += 1 }
+  let t0 = c.times[i]
+  let t1 = c.times[i + 1]
+  let dt = t1 - t0
+  let u = if dt > 0.0 { (time - t0) / dt } else { 0.0 }
+  match c.interpolation {
+    Step => {
+      for k in 0..<width { out[k] = c.values[i * stride + k] }
+    },
+    Linear => {
+      let rotation = match c.target {
+        Rotation => true,
+        _ => false,
+      }
+      if rotation && width == 4 {
+        let a = Quat {
+          x: c.values[i * 4],
+          y: c.values[i * 4 + 1],
+          z: c.values[i * 4 + 2],
+          w: c.values[i * 4 + 3]
+        }
+        let j = (i + 1) * 4
+        let b = Quat {
+          x: c.values[j],
+          y: c.values[j + 1],
+          z: c.values[j + 2],
+          w: c.values[j + 3]
+        }
+        let q = a.slerp(b, u)
+        out[0] = q.x
+        out[1] = q.y
+        out[2] = q.z
+        out[3] = q.w
+      } else {
+        for k in 0..<width {
+          let a = c.values[i * width + k]
+          out[k] = a + (c.values[(i + 1) * width + k] - a) * u
+        }
+      }
+    },
+    CubicSpline => {
+      // Hermite: p0, its out tangent m0, p1 and its in tangent m1, tangents scaled by dt.
+      let u2 = u * u
+      let u3 = u2 * u
+      for k in 0..<width {
+        let p0 = c.values[i * stride + width + k]
+        let m0 = c.values[i * stride + 2 * width + k] * dt
+        let p1 = c.values[(i + 1) * stride + width + k]
+        let m1 = c.values[(i + 1) * stride + k] * dt
+        out[k] = (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * m0 +
+          (-2.0 * u3 + 3.0 * u2) * p1 + (u3 - u2) * m1
+      }
+    },
+  }
+  out
+}
+
+let vec3_of = pure noalloc (v: []f32) -> Vec3 => Vec3 { x: v[0], y: v[1], z: v[2] }

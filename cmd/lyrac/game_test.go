@@ -475,6 +475,9 @@ let main = () -> u8 => {
 // scroll_map write and scroll the plane.
 func TestRun_GameCameraFollows(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")
@@ -520,6 +523,9 @@ let main = () -> u8 => {
 // in its middle.
 func TestRun_GameCameraPans(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import std.game.camera.{ Camera }
@@ -1588,6 +1594,9 @@ let ride_update = (hero: mut Entity, space: mut Space, riding: i64, cells: ref [
 // a touch would land it.
 func TestRun_GameCraftsFlyBetweenPlanets(t *testing.T) {
 	t.Parallel()
+	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
+		t.Skip("no SDL3")
+	}
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")

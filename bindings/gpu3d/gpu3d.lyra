@@ -1,0 +1,198 @@
+@link("lyra-gpu3d")
+module bindings.gpu3d
+//! Meshes drawn lit, over SDL3's GPU API: Metal on macOS, Vulkan elsewhere, from one GLSL source
+//! (`shaders/`, compiled ahead by `tools/shaders.sh` into `shaders.h`). The C half (`gpu3d.c`)
+//! keeps meshes and textures on the GPU and draws a frame of them; [upload] and [draw_model]
+//! (`model.lyra`) put a `std.gltf` model through it.
+//!
+//! **The lighting is the reference viewer's** (`examples/raylib/gltf_viewer.lyra`): a key and a
+//! fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens, normal
+//! mapping by a per-pixel tangent frame, emission and clearcoat; and transmission refracting the
+//! frame the opaque draws made, through a volume ([TRANSMIT]).
+//!
+//! Built by `bindings/gpu3d/build.sh` (which `./build.sh` runs) wherever SDL3 is; without it a
+//! stub, whose [create] answers `None`, as it does on a machine with no Vulkan or Metal driver.
+
+import bindings.sdl3.{ Window }
+import std.ffi.{ cstring_len }
+
+/// A device, its pipelines, meshes and textures, drawing into one window.
+pub type Gpu3d = ^u8
+
+/// Floats a vertex: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
+pub const VERTEX_FLOATS: i64 = 22
+
+/// Floats a draw: the model matrix (16), the normal matrix (16), then the material (64) —
+/// base colour 4; five texture slots (base, metallic-roughness, normal, occlusion, emissive) of
+/// eight each, (uv set, offset x, offset y, rotation) and (scale x, scale y, strength, 0);
+/// (metallic, roughness, alpha mode, alpha cutoff); (emissive rgb, emissive strength);
+/// (transmission, clearcoat, clearcoat roughness, [FLAT] | [UNLIT]); (thickness, index of
+/// refraction, attenuation distance, 0); (attenuation rgb, 0).
+pub const DRAW_FLOATS: i64 = 96
+
+/// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
+/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED]) and, skinned, its first joint in the frame's.
+pub const DRAW_INTS: i64 = 8
+
+/// A draw's flags: blended over what is behind (depth not written), back faces drawn,
+/// positioned by joints.
+pub const BLEND: i64 = 1
+pub const DOUBLE_SIDED: i64 = 2
+pub const SKINNED: i64 = 8
+/// A draw refracting what is drawn before it (`KHR_materials_transmission`): drawn opaque
+/// after every opaque draw and before every blended one, over a copy of the frame so far.
+pub const TRANSMIT: i64 = 16
+
+/// A material's flags, in its last float: each face shaded flat (a mesh with no normals), and
+/// the base colour shown unlit.
+pub const FLAT: f32 = 1.0
+pub const UNLIT: f32 = 2.0
+
+/// Floats a camera: the view matrix (16), the projection (16), the eye's position (3).
+pub const CAMERA_FLOATS: i64 = 35
+
+/// The most of a file's own lights a frame is lit by.
+pub const MAX_LIGHTS: i64 = 8
+
+/// Floats a frame's lights: a count and whether they light alone (4), then each light's position
+/// and range, direction and kind (0 directional, 1 point, 2 spot), colour times intensity, and
+/// the cosines of its outer and inner cones — four floats each, [MAX_LIGHTS] of each in turn.
+pub const LIGHT_FLOATS: i64 = 132
+
+/// A renderer drawing into `window`, if this machine has a GPU SDL can drive.
+pub let create = (window: Window) -> Maybe<Gpu3d> => {
+  let g = unsafe { lyra_gpu3d_create(window) }
+  if base(g) == nullptr { None } else { Some(g) }
+}
+
+/// The renderer put away, with its meshes and textures.
+pub let destroy = (g: Gpu3d) -> void => unsafe { lyra_gpu3d_destroy(g) }
+
+/// The driver SDL chose: `metal`, `vulkan`.
+pub let driver = (g: Gpu3d) -> string => {
+  let p = unsafe { lyra_gpu3d_driver(g) }
+  if p == nullptr { "" } else { unsafe { p.decode_utf8(cstring_len(p)) } }
+}
+
+/// A mesh — `vertices` ([VERTEX_FLOATS] each) and triangle `indices` — kept on the GPU; its
+/// number, or `None`.
+pub let mesh = (g: Gpu3d, vertices: []f32, indices: []u32) -> Maybe<i64> => {
+  let count = vertices.len() / VERTEX_FLOATS
+  if count == 0 || indices.len() == 0 { return None }
+  let id = unsafe {
+    lyra_gpu3d_mesh(g, vertices.data(), count, indices.data(), indices.len())
+  }
+  if id < 0 { None } else { Some(id) }
+}
+
+/// Mesh `id` let go; false where it is none.
+pub let release_mesh = (g: Gpu3d, id: i64) -> bool =>
+  unsafe { lyra_gpu3d_release_mesh(g, id) }
+
+/// `rgba` (`width` × `height`, four bytes a pixel) kept as a texture sampled as glTF's codes
+/// say (0 for the default: linear, mipmapped, repeating); its number, or `None`.
+pub let texture = (
+  g: Gpu3d,
+  width: i64,
+  height: i64,
+  rgba: []u8,
+  mag: i64,
+  min: i64,
+  wrap_s: i64,
+  wrap_t: i64
+) -> Maybe<i64> => {
+  if width <= 0 || height <= 0 || rgba.len() < width * height * 4 { return None }
+  let id = unsafe {
+    lyra_gpu3d_texture(g, width, height, rgba.data(), mag, min, wrap_s, wrap_t)
+  }
+  if id < 0 { None } else { Some(id) }
+}
+
+/// Texture `id` let go; false where it is none.
+pub let release_texture = (g: Gpu3d, id: i64) -> bool =>
+  unsafe { lyra_gpu3d_release_texture(g, id) }
+
+/// A frame: cleared to `clear` (RGBA, 0–1), seen by `camera` ([CAMERA_FLOATS]), lit by `lights`
+/// ([LIGHT_FLOATS], a file's own; empty for the viewer's key and fill lights and sky), `draws`
+/// ([DRAW_FLOATS] each, with [DRAW_INTS] each in `ints`) drawn in order with `joints` (16
+/// floats a joint) for the skinned ones, shown. False when no frame could be drawn.
+pub let frame = (
+  g: Gpu3d,
+  clear: []f32,
+  camera: []f32,
+  lights: []f32,
+  draws: []f32,
+  ints: []i64,
+  joints: []f32
+) -> bool => {
+  if camera.len() < CAMERA_FLOATS || clear.len() < 4 { return false }
+  if lights.len() > 0 && lights.len() < LIGHT_FLOATS { return false }
+  let l: ^f32 = if lights.len() == 0 { nullptr } else { unsafe { lights.data() } }
+  let count = draws.len() / DRAW_FLOATS
+  if ints.len() < count * DRAW_INTS { return false }
+  let d: ^f32 = if draws.len() == 0 { nullptr } else { unsafe { draws.data() } }
+  let n: ^i64 = if ints.len() == 0 { nullptr } else { unsafe { ints.data() } }
+  let j: ^f32 = if joints.len() == 0 { nullptr } else { unsafe { joints.data() } }
+  unsafe {
+    lyra_gpu3d_frame(g, clear.data(), camera.data(), l, d, n, count, j, joints.len() / 16)
+  }
+}
+
+/// Keep the frames drawn from now on for [read] — a test reading what the GPU drew.
+pub let keep_frames = (g: Gpu3d, keep: bool) -> void =>
+  unsafe { lyra_gpu3d_keep_frames(g, keep) }
+
+/// The last frame kept: its width, height and pixels (`0xAARRGGBB`), or `None`.
+pub let read = (g: Gpu3d, cap: i64) -> Maybe<(i64, i64, []u32)> => {
+  var out: []u32 = [0; cap]
+  var w: i64 = 0
+  var h: i64 = 0
+  if !unsafe { lyra_gpu3d_read(g, out.data_mut(), cap, &mut w, &mut h) } { return None }
+  Some((w, h, out.slice(0, w * h)))
+}
+
+// ---------------------------------------------------------------------------------------
+// Foreign declarations
+// ---------------------------------------------------------------------------------------
+
+unsafe extern lyra_gpu3d_create: (window: Window) -> Gpu3d
+unsafe extern lyra_gpu3d_destroy: (g: Gpu3d) -> void
+unsafe extern lyra_gpu3d_driver: (g: Gpu3d) -> ^u8
+unsafe extern lyra_gpu3d_mesh: (
+  g: Gpu3d,
+  vertices: ^f32,
+  vertex_count: i64,
+  indices: ^u32,
+  index_count: i64
+) -> i64
+unsafe extern lyra_gpu3d_release_mesh: (g: Gpu3d, id: i64) -> bool
+unsafe extern lyra_gpu3d_texture: (
+  g: Gpu3d,
+  w: i64,
+  h: i64,
+  rgba: ^u8,
+  mag: i64,
+  min: i64,
+  wrap_s: i64,
+  wrap_t: i64
+) -> i64
+unsafe extern lyra_gpu3d_release_texture: (g: Gpu3d, id: i64) -> bool
+unsafe extern lyra_gpu3d_frame: (
+  g: Gpu3d,
+  clear: ^f32,
+  camera: ^f32,
+  lights: ^f32,
+  draws: ^f32,
+  ints: ^i64,
+  count: i64,
+  joints: ^f32,
+  joint_count: i64
+) -> bool
+unsafe extern lyra_gpu3d_keep_frames: (g: Gpu3d, keep: bool) -> void
+unsafe extern lyra_gpu3d_read: (
+  g: Gpu3d,
+  out: ^mut u32,
+  cap: i64,
+  w: ^mut i64,
+  h: ^mut i64
+) -> bool
