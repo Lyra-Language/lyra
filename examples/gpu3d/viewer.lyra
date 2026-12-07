@@ -6,10 +6,12 @@ module main
 //!   lyrac run examples/gpu3d/viewer.lyra                       # then drop a file on it
 //!   lyrac run examples/gpu3d/viewer.lyra -- --check path/to/model.glb
 //!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
-//!     [--yaw 30 --pitch 15 --zoom 1]
+//!     [--yaw 30 --pitch 15 --zoom 1] [--forward 0 --right 0 --up 0]
 //!     [--own-lights]
 //!
-//! **Drag to turn it, scroll to zoom.** Space plays and pauses an animated model, the arrow keys
+//! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
+//! the model following the pointer; W and S (or the up and down arrows) move it forward and
+//! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an animated model, the arrow keys
 //! step between its clips, L steps the lighting from the viewer's own to the file's lights
 //! alone (`KHR_lights_punctual`, where it has any) to none (each material shown unlit), and R
 //! resets the view. Drop another file on the window to open that
@@ -79,6 +81,22 @@ import bindings.sdl3.{
   KEY_R,
   KEY_L,
   KEY_ESCAPE,
+  BUTTON_LEFT,
+  BUTTON_MIDDLE,
+  BUTTON_RIGHT,
+  key_held,
+  modifiers,
+  MOD_SHIFT,
+  SCANCODE_W,
+  SCANCODE_S,
+  SCANCODE_A,
+  SCANCODE_D,
+  SCANCODE_Q,
+  SCANCODE_E,
+  SCANCODE_UP,
+  SCANCODE_DOWN,
+  SCANCODE_LSHIFT,
+  SCANCODE_RSHIFT,
 }
 
 /// The size, in world units, every model is scaled to; the camera is placed for it.
@@ -88,6 +106,11 @@ const FIT: f32 = 2.5
 const EYE_Y: f32 = 0.8
 const EYE_Z: f32 = 5.2
 const FOVY_DEGREES: f32 = 45.0
+
+/// How fast the keys move the camera, in world units a second ([FIT]: a model's width), and
+/// how much faster with Shift held.
+const MOVE_SPEED: f32 = 2.5
+const FAST: f32 = 3.0
 
 /// The view `--shot` and `--check` draw: the reference's, 30° round and 15° down.
 const SHOT_YAW: f32 = 30.0
@@ -125,6 +148,11 @@ let main = () -> u8 => {
         yaw: number_flag(args, "--yaw", SHOT_YAW),
         pitch: number_flag(args, "--pitch", SHOT_PITCH),
         zoom: number_flag(args, "--zoom", 1.0),
+        moved: moved_by(
+          number_flag(args, "--forward", 0.0),
+          number_flag(args, "--right", 0.0),
+          number_flag(args, "--up", 0.0)
+        ),
       }
       return run_shot(models[0], out, clip, time, has_flag(args, "--own-lights"), turn)
     },
@@ -206,15 +234,51 @@ let unlit = pure (pose: Pose) -> Pose => {
   Pose { pose | materials: materials }
 }
 
-/// The camera floats for a window of `width` × `height` pixels.
-let view_for = pure (width: i64, height: i64) -> []f32 =>
+/// The camera floats for a window of `width` × `height` pixels, the camera `moved` from the
+/// reference's place (its eye and what it looks at alike, so it never turns: turning is the
+/// model's, [framing]).
+let view_for = pure (width: i64, height: i64, moved: Vec3) -> []f32 =>
   camera(
-    Vec3 { x: 0.0, y: EYE_Y, z: EYE_Z },
-    Vec3.zero(),
+    home_eye() + moved,
+    moved,
     radians(FOVY_DEGREES),
     width,
     height
   )
+
+/// Where the camera stands before it is moved.
+let home_eye = pure noalloc () -> Vec3 => Vec3 { x: 0.0, y: EYE_Y, z: EYE_Z }
+
+/// The camera's own directions: the way it looks, its right and its up.
+let camera_axes = pure noalloc () -> (Vec3, Vec3, Vec3) => {
+  let forward = (Vec3.zero() - home_eye()).normalized()
+  let right = forward.cross(Vec3.up()).normalized()
+  (forward, right, right.cross(forward))
+}
+
+/// The camera moved `forward`, `right` and `up` world units along its own directions.
+let moved_by = pure noalloc (forward: f32, right: f32, up: f32) -> Vec3 => {
+  let (f, r, u) = camera_axes()
+  f.scaled(forward) + r.scaled(right) + u.scaled(up)
+}
+
+/// How far the held keys move the camera in `dt` seconds: W/S or the up and down arrows
+/// forward and back, A/D left and right, Q/E down and up, Shift faster.
+let held_move = (dt: f32) -> Vec3 => {
+  let forward = axis(
+    key_held(SCANCODE_W) || key_held(SCANCODE_UP),
+    key_held(SCANCODE_S) || key_held(SCANCODE_DOWN)
+  )
+  let right = axis(key_held(SCANCODE_D), key_held(SCANCODE_A))
+  let up = axis(key_held(SCANCODE_E), key_held(SCANCODE_Q))
+  let fast = key_held(SCANCODE_LSHIFT) || key_held(SCANCODE_RSHIFT)
+  let step = MOVE_SPEED * dt * (if fast { FAST } else { 1.0 })
+  moved_by(forward * step, right * step, up * step)
+}
+
+/// 1 for `plus` alone, -1 for `minus` alone, else 0.
+let axis = pure noalloc (plus: bool, minus: bool) -> f32 =>
+  (if plus { 1.0 } else { 0.0 }) - (if minus { 1.0 } else { 0.0 })
 
 // ---------------------------------------------------------------------------------------
 // The window
@@ -225,7 +289,11 @@ struct Viewing {
   yaw: f32,
   pitch: f32,
   zoom: f32,
+  /// Where the camera has been moved from its place, in world units.
+  moved: Vec3,
   dragging: bool,
+  /// The drag pans the camera rather than turning the model.
+  panning: bool,
   last_x: f32,
   last_y: f32,
   clip: i64,
@@ -240,7 +308,9 @@ let fresh = pure () -> Viewing => Viewing {
   yaw: SHOT_YAW,
   pitch: SHOT_PITCH,
   zoom: 1.0,
+  moved: Vec3.zero(),
   dragging: false,
+  panning: false,
   last_x: 0.0,
   last_y: 0.0,
   clip: -1,
@@ -316,22 +386,28 @@ let run_viewer = (paths: []string) -> u8 => {
             }
           },
           MouseDown(button, x, y, _) => {
-            if button == 1 {
+            if button == BUTTON_LEFT || button == BUTTON_MIDDLE || button == BUTTON_RIGHT {
               v.dragging = true
+              v.panning = button != BUTTON_LEFT || (modifiers() & MOD_SHIFT) != 0
               v.last_x = x
               v.last_y = y
             }
           },
           MouseUp(button, _, _) => {
-            if button == 1 { v.dragging = false }
+            if button == BUTTON_LEFT || button == BUTTON_MIDDLE || button == BUTTON_RIGHT {
+              v.dragging = false
+            }
           },
           MouseMotion(x, y) => {
-            if v.dragging {
+            if v.dragging && v.panning {
+              let (_, h) = window_size(window)
+              v.moved = v.moved + panned(v.moved, x - v.last_x, y - v.last_y, h)
+            } else if v.dragging {
               v.yaw += (x - v.last_x) * 0.5
               v.pitch = clamped(v.pitch + (y - v.last_y) * 0.5, -89.0, 89.0)
-              v.last_x = x
-              v.last_y = y
             }
+            v.last_x = x
+            v.last_y = y
           },
           MouseWheel(_, dy, _) => {
             v.zoom = clamped(v.zoom * (1.0 + dy * 0.1), 0.1, 20.0)
@@ -348,6 +424,7 @@ let run_viewer = (paths: []string) -> u8 => {
     let now = ticks_ns()
     let dt = f32(f64(now - last) / 1000000000.0)
     last = now
+    v.moved = v.moved + held_move(dt)
     match opened {
       Some(o) => {
         if v.playing && v.clip >= 0 {
@@ -363,7 +440,7 @@ let run_viewer = (paths: []string) -> u8 => {
             unlit(pose_at(o, v.clip, v.time))
           } else { pose_at(o, v.clip, v.time) },
           framing(o, v.yaw, v.pitch, v.zoom),
-          view_for(w, h),
+          view_for(w, h, v.moved),
           BACKGROUND,
           v.lighting == FILE_LIGHTS
         ) {
@@ -372,7 +449,17 @@ let run_viewer = (paths: []string) -> u8 => {
       },
       None => {
         let (w, h) = pixel_size(window)
-        if !frame(g, [0.08, 0.08, 0.1, 1.0], view_for(w, h), [], [], [], []) { delay(16) }
+        if !frame(
+          g,
+          [0.08, 0.08, 0.1, 1.0],
+          view_for(w, h, v.moved),
+          [],
+          [],
+          [],
+          []
+        ) {
+          delay(16)
+        }
       },
     }
   }
@@ -452,6 +539,17 @@ let describe = (o: ref Opened) -> void => {
   println("  size ${two(o.size.x)} x ${two(o.size.y)} x ${two(o.size.z)}")
 }
 
+/// How far a drag of (`dx`, `dy`) points pans a camera already `moved`, in a window `height`
+/// points high: so the plane through the model's centre keeps up with the pointer, a point's
+/// worth of it the view's height at that depth over the window's height.
+let panned = pure (moved: Vec3, dx: f32, dy: f32, height: i64) -> Vec3 => {
+  let (f, _, _) = camera_axes()
+  let depth = clamped(f.dot(Vec3.zero() - home_eye() - moved), 0.1, 1000.0)
+  let tall = 2.0 * depth * (radians(FOVY_DEGREES) * 0.5).tan()
+  let per = tall / f32(if height > 0 { height } else { 1 })
+  moved_by(0.0, 0.0 - dx * per, dy * per)
+}
+
 /// The window's size in pixels, which its swapchain has.
 let pixel_size = (window: Window) -> (i64, i64) => {
   let (w, h) = window_size(window)
@@ -467,11 +565,13 @@ let pixel_size = (window: Window) -> (i64, i64) => {
 const SHOT_WIDTH: i32 = 800
 const SHOT_HEIGHT: i32 = 600
 
-/// How `--shot` frames a model: degrees round and down, and how near.
+/// How `--shot` frames a model: degrees round and down, how near, and where the camera is moved
+/// (world units forward, right and up, [moved_by]).
 struct Turn {
   yaw: f32,
   pitch: f32,
   zoom: f32,
+  moved: Vec3,
 }
 
 /// Flag `name`'s number, or `fallback`.
@@ -507,7 +607,8 @@ let run_shot = (
       clip,
       time,
       own_lights,
-      framing(o, turn.yaw, turn.pitch, turn.zoom)
+      framing(o, turn.yaw, turn.pitch, turn.zoom),
+      turn.moved
     ) {
       Some((w, h, pixels)) => {
         let png = match write_png(w, h, rgba_of(pixels)) {
@@ -574,7 +675,8 @@ let run_check = (path: string) -> u8 => {
         -1,
         0.0,
         false,
-        framing(o, SHOT_YAW, SHOT_PITCH, 1.0)
+        framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
+        Vec3.zero()
       )),
       true
     )
@@ -596,7 +698,8 @@ let run_check = (path: string) -> u8 => {
           c,
           half,
           false,
-          framing(o, SHOT_YAW, SHOT_PITCH, 1.0)
+          framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
+          Vec3.zero()
         )),
         true
       )
@@ -646,7 +749,8 @@ let drawn = (
   clip: i64,
   time: f32,
   own_lights: bool,
-  framed: Mat4
+  framed: Mat4,
+  moved: Vec3
 ) -> Maybe<(i64, i64, []u32)> => {
   let (w, h) = pixel_size(window)
   // The first frames a new window shows may be dropped while it comes up; draw until one is.
@@ -658,7 +762,7 @@ let drawn = (
       o.up,
       pose_at(o, clip, time),
       framed,
-      view_for(w, h),
+      view_for(w, h, moved),
       BACKGROUND,
       own_lights
     ) {
@@ -744,7 +848,10 @@ const VALUED_FLAGS: []string = [
   "--time",
   "--yaw",
   "--pitch",
-  "--zoom"
+  "--zoom",
+  "--forward",
+  "--right",
+  "--up"
 ]
 
 /// The arguments that are not flags or a flag's value.

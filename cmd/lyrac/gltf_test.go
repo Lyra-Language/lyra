@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"image"
 	"image/png"
 	"maps"
 	"math"
@@ -647,5 +648,39 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	}
 	if drawn < 2000 {
 		t.Errorf("only %d of the middle's pixels are not the background", drawn)
+	}
+
+	// The camera moved right by a model's width (FIT), the model is drawn to the left: about
+	// 345 pixels at its depth, so its drawn pixels' middle moves well over 200.
+	moved := filepath.Join(dir, "moved.png")
+	if printed, err := command(t, bin, "--shot", moved, model, "--right", "2.5").CombinedOutput(); err != nil {
+		t.Fatalf("--shot --right: %v\n%s", err, printed)
+	}
+	g, err := os.Open(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	movedFrame, err := png.Decode(g)
+	if err != nil {
+		t.Fatalf("the moved shot is not a PNG: %v", err)
+	}
+	middleX := func(img image.Image) float64 {
+		sum, n := 0, 0
+		for y := 0; y < 600; y++ {
+			for x := 0; x < 800; x++ {
+				if !near(rgbAt(img, x, y), background, 8) {
+					sum += x
+					n++
+				}
+			}
+		}
+		if n == 0 {
+			return -1
+		}
+		return float64(sum) / float64(n)
+	}
+	if before, after := middleX(frame), middleX(movedFrame); after < 0 || before-after < 200 {
+		t.Errorf("moving the camera right moved the model's middle from x %.0f to %.0f, not 200 or more left", before, after)
 	}
 }
