@@ -198,6 +198,9 @@ pub struct Material {
   thickness: f32,
   attenuation_color: Vec3,
   attenuation_distance: f32,
+  /// `KHR_materials_dispersion`: how far the volume spreads colours apart, as 20 over its Abbe
+  /// number (0, without it, for none). Only a volume disperses.
+  dispersion: f32 = 0.0,
   /// `KHR_materials_clearcoat`'s factor and roughness, 0 without it.
   clearcoat: f32,
   clearcoat_roughness: f32,

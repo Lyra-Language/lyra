@@ -775,13 +775,16 @@ ones (glTF's `BLEND`) furthest first with depth not written.
   mapping all three share. A frame lit by it first draws it behind the model (`sky.frag`) from
   level 0: a blurrier level spreads a bright window across the room, GGX's tail. The
   extensions' ambient terms read it through `ambient_light`/`glossy_light`, so they light by it
-  too; the viewer's own lighting is byte for byte what it was.- **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
+  too; the viewer's own lighting is byte for byte what it was.
+- **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
   glTF sample viewer and three.js do it, in screen space: at the first `TRANSMIT` draw the frame
   ends its pass, copies what the opaque draws made into `behind` (mipmapped), and goes on over
   it, loading colour and depth. A transmissive surface sends the view ray into the volume,
   bent by its index of refraction and as long as its thickness (scaled by the draw's matrix),
   and samples `behind` where it leaves on the screen, blurrier the rougher the surface, tinted
-  by the base colour and Beer's law. A frame with no transmissive draw is one pass, as before.
+  by the base colour and Beer's law. A dispersing volume (`_dispersion`) sends three rays, one
+  a channel, their indices spread about the material's by `(ior − 1) × 0.025 × dispersion` as
+  the sample viewer spreads them. A frame with no transmissive draw is one pass, as before.
   What it cannot show: one transmissive surface through another (each sees only the opaque
   draws). The transmission and thickness textures multiply their factors, and the volume's
   attenuation distance is scaled with the framing, as its thickness is.

@@ -315,6 +315,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_transmission",
   "KHR_materials_volume",
   "KHR_materials_ior",
+  "KHR_materials_dispersion",
   "KHR_materials_clearcoat",
   "KHR_materials_sheen",
   "KHR_materials_specular",
@@ -632,6 +633,10 @@ let material_of = pure (m: JsonValue) -> Material => {
   out.attenuation_distance = f32(field(
     volume,
     "attenuationDistance"
+  ).as_number().unwrap_or(0.0))
+  out.dispersion = f32(field(
+    field(ext, "KHR_materials_dispersion"),
+    "dispersion"
   ).as_number().unwrap_or(0.0))
   let coat = field(ext, "KHR_materials_clearcoat")
   out.clearcoat = f32(field(coat, "clearcoatFactor").as_number().unwrap_or(0.0))

@@ -146,6 +146,13 @@ a `--shot` for it.
   never stretches (glTF allows either), and an orthographic camera's `xmag` follows from
   `ymag`. The sky pass and the per-pixel view vector still assume a perspective eye, so an
   orthographic view's backdrop and highlights are approximate.
+- **Dispersion** (12/07), for "the CompareDispersion example doesn't match the screenshot":
+  `KHR_materials_dispersion` was not read, so its two gems were drawn alike. The refraction now
+  traces a ray a channel, each by its own index spread about the material's as the Khronos
+  sample viewer spreads it, and the colour fringes line the checker's edges through the
+  dispersing gem; the other gem is pixel for pixel the old one. The screenshot is Babylon's,
+  whose refraction magnifies the checker more than screen-space transmission does — not
+  matched.
 - **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

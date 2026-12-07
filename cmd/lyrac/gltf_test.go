@@ -110,7 +110,7 @@ let report = (m: Model) -> void => {
     Blend => "blend",
   }
   println("alpha ${alpha} ${f(mat.alpha_cutoff)} double ${mat.double_sided} emissive ${vec(mat.emissive)} x ${f(mat.emissive_strength)}")
-  println("transmission ${f(mat.transmission)} ior ${f(mat.ior)} thickness ${f(mat.thickness)} attenuation ${vec(mat.attenuation_color)} over ${f(mat.attenuation_distance)}")
+  println("transmission ${f(mat.transmission)} ior ${f(mat.ior)} thickness ${f(mat.thickness)} attenuation ${vec(mat.attenuation_color)} over ${f(mat.attenuation_distance)} dispersion ${f(mat.dispersion)}")
   println("clearcoat ${f(mat.clearcoat)} normal ${mat.clearcoat_normal_texture.texture} x ${f(mat.clearcoat_normal_texture.strength)} sheen ${vec(mat.sheen_color)} ${f(mat.sheen_roughness)} texture ${mat.sheen_color_texture.texture}")
   println("specular ${f(mat.specular)} ${vec(mat.specular_color)} anisotropy ${f(mat.anisotropy_strength)} ${f(mat.anisotropy_rotation)} texture ${mat.anisotropy_texture.texture} set ${mat.anisotropy_texture.uv_set}")
   println("iridescence ${f(mat.iridescence)} ${f(mat.iridescence_ior)} ${f(mat.iridescence_thickness_min)} to ${f(mat.iridescence_thickness_max)} diffuse transmission ${f(mat.diffuse_transmission)} ${vec(mat.diffuse_transmission_color)}")
@@ -242,7 +242,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"mode 4 material -1 indices 3 2 1",
 		"base 0.500 0.250 1.000 0.750 metallic 0.200 roughness 0.600",
 		"alpha mask 0.300 double true emissive (1.000 0.500 0.000) x 4.000",
-		"transmission 0.500 ior 1.400 thickness 0.300 attenuation (0.500 0.600 0.700) over 2.000",
+		"transmission 0.500 ior 1.400 thickness 0.300 attenuation (0.500 0.600 0.700) over 2.000 dispersion 4.000",
 		"clearcoat 0.300 normal 0 x 2.000 sheen (0.100 0.200 0.300) 0.400 texture 0",
 		"specular 0.500 (0.900 0.800 0.700) anisotropy 0.600 0.700 texture 0 set 1",
 		// The film's least thickness its default, 100 nm.
@@ -278,7 +278,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"channel node -1 material 0 linear rotation 4 3 keys 3 values",
 		"channel node -1 material 0 linear offset 10 3 keys 6 values",
 		"channel node 3 material -1 step scale 3 keys 9 values",
-		// A pointer to a property not read, kept unread.
+		// A pointer to a property no channel animates (dispersion), kept unread.
 		"channel node -1 material -1 linear unread 3 keys 6 values",
 		"channel node 0 material -1 linear weights 3 keys 3 values",
 		// t 0.5: translation halfway from (1,0,0) to (3,0,0); rotation halfway to 90° about z
@@ -535,6 +535,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				"KHR_materials_emissive_strength": map[string]any{"emissiveStrength": 4},
 				"KHR_materials_transmission":      map[string]any{"transmissionFactor": 0.5},
 				"KHR_materials_ior":               map[string]any{"ior": 1.4},
+				"KHR_materials_dispersion":        map[string]any{"dispersion": 4},
 				"KHR_materials_volume": map[string]any{
 					"thicknessFactor": 0.3, "attenuationColor": []any{0.5, 0.6, 0.7}, "attenuationDistance": 2,
 				},

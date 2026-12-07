@@ -453,7 +453,7 @@ let material_floats = pure (
   out.push(m.thickness)
   out.push(m.ior)
   out.push(m.attenuation_distance * scale)
-  out.push(0.0)
+  out.push(m.dispersion)
   out.push(m.attenuation_color.x)
   out.push(m.attenuation_color.y)
   out.push(m.attenuation_color.z)

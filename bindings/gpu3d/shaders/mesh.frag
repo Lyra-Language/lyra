@@ -37,7 +37,7 @@ layout(set = 2, binding = 15) uniform sampler2D env_map;
 // `params` is (metallic, roughness, alpha mode 0/1/2 opaque/mask/blend, alpha cutoff);
 // `extra` (transmission, clearcoat, clearcoat roughness, flags: 1 flat, 2 unlit, 4 refracting
 // `behind_map`); `volume` (thickness in the world's units, index of refraction, attenuation
-// distance, 0 for none), `attenuation` its colour. `ext_slots` are the extensions' texture
+// distance, 0 for none, dispersion), `attenuation` its colour. `ext_slots` are the extensions' texture
 // slots as `slots` are, but for the second vec4's w, the unit the texture is bound to (-1 for
 // none) — transmission, thickness, clearcoat, clearcoat roughness, clearcoat normal, sheen
 // colour, sheen roughness, specular, specular colour, anisotropy, iridescence, iridescence
@@ -452,12 +452,8 @@ vec3 file_light(int i, vec3 p, out vec3 l) {
   return radiance * fall;
 }
 
-// What reaches the eye through a transmissive surface at the pixel: the view ray refracted
-// into the volume and carried through its thickness, where it leaves projected onto the frame
-// the opaque draws made, sampled blurrier the rougher the surface (the glTF sample viewer's
-// screen-space transmission), tinted by the base colour and the volume's attenuation.
-vec3 refracted(vec3 n, vec3 v, vec3 albedo, float rough, float thickness) {
-  float ior = max(m.volume.y, 1.0);
+// The light behind the surface along the view ray refracted by index `ior`, attenuated.
+vec3 refracted_by(vec3 n, vec3 v, float rough, float thickness, float ior) {
   vec3 ray = normalize(refract(-v, n, 1.0 / ior)) * thickness;
   vec4 clip = frame.view_projection * vec4(v_position + ray, 1.0);
   vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
@@ -467,7 +463,23 @@ vec3 refracted(vec3 n, vec3 v, vec3 albedo, float rough, float thickness) {
   vec3 behind = pow(textureLod(behind_map, uv, lod).rgb, vec3(2.2));
   vec3 through = vec3(1.0);
   if (m.volume.z > 0.0) through = pow(m.attenuation.rgb, vec3(length(ray) / m.volume.z));
-  return behind * albedo * through;
+  return behind * through;
+}
+
+// What reaches the eye through a transmissive surface at the pixel: the view ray refracted
+// into the volume and carried through its thickness, where it leaves projected onto the frame
+// the opaque draws made, sampled blurrier the rougher the surface (the glTF sample viewer's
+// screen-space transmission), tinted by the base colour and the volume's attenuation. A
+// dispersing volume (`volume.w`) bends each channel by its own index, spread about the
+// material's as the sample viewer spreads it, so a channel is sampled where its own ray left.
+vec3 refracted(vec3 n, vec3 v, vec3 albedo, float rough, float thickness) {
+  float ior = max(m.volume.y, 1.0);
+  if (m.volume.w <= 0.0 || thickness <= 0.0) return refracted_by(n, v, rough, thickness, ior) * albedo;
+  float half_spread = (ior - 1.0) * 0.025 * m.volume.w;
+  vec3 iors = vec3(ior - half_spread, ior, ior + half_spread);
+  vec3 out_rgb;
+  for (int c = 0; c < 3; c++) out_rgb[c] = refracted_by(n, v, rough, thickness, max(iors[c], 1.0))[c];
+  return out_rgb * albedo;
 }
 
 void main() {
