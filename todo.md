@@ -612,7 +612,7 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 - **[DONE 12/04] glTF and OBJ in `std.gltf`/`std.obj`, drawn by `bindings.gpu3d`** — the
   viewer `examples/gpu3d/viewer.lyra` matches the raylib reference's frames on Metal and Vulkan
   (COMPLETED.md 12/04); L shows a file's own lights alone, then an HDR environment (image-based
-  lighting, 12/06). Open: KTX2/WebP (`EXT_texture_webp`) images, cameras, shadows from a file's
+  lighting, 12/06); C looks through the file's cameras (12/06). Open: KTX2/WebP (`EXT_texture_webp`) images, shadows from a file's
   lights, a wireframe view, points/lines primitives, a transmissive surface seen through another
   (each refracts only the opaque draws), and the environment's occlusion only multiplying its
   light (no specular occlusion).

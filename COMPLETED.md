@@ -138,7 +138,15 @@ a `--shot` for it.
   tangents (DamagedHelmet, Fox, ClearCoatCarPaint) are byte for byte unchanged; those with them
   moved most at seams, where a derived frame bends. NormalTangentMirrorTest lights every
   mirrored sphere as its geometry sphere, on Metal and Vulkan.
-- **Not read yet**: cameras are passed over; KTX2 and WebP images, points and lines are left
+- **The file's cameras** (12/06), for "allow switching between the cameras in the Cameras
+  example": `std.gltf` reads `cameras` and a node's `camera`, `placed_cameras` places each by
+  its node's world matrix, and `bindings.gpu3d`'s `file_camera` turns one into the frame's view
+  and projection. C steps the viewer through them and back to its own; `--camera N` shoots
+  through one. **The window's aspect wins over the camera's `aspectRatio`**, so the picture
+  never stretches (glTF allows either), and an orthographic camera's `xmag` follows from
+  `ymag`. The sky pass and the per-pixel view vector still assume a perspective eye, so an
+  orthographic view's backdrop and highlights are approximate.
+- **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL

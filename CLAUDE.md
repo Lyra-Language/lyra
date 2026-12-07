@@ -852,7 +852,7 @@ of Markdown.
   `std/prelude/README.md`). Also: `std/collections/`, `std/json.lyra`, `std/math/` (with
   `linear.lyra`: `Vec3`, `Quat`, `Mat4` — column-major, `a * b` applying `b` first —
   `look_at`, `perspective` with depth 0–1), `std/gltf/` (glTF and GLB read into a `Model` of
-  plain arrays, `read.lyra`; posed, skinned and bounded on the CPU, `pose.lyra`;
+  plain arrays, its cameras among them, `read.lyra`; posed, skinned and bounded on the CPU, `pose.lyra`;
   `cmd/lyrac/gltf_test.go` builds its files byte by byte), `std/obj.lyra` (OBJ and MTL into the
   same `Model`, `obj_test.go`),
   `std/unicode/` (grapheme clusters, UAX #29's extended ones: a generated table of runs of

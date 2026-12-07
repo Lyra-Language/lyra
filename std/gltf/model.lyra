@@ -30,7 +30,10 @@ module std.gltf
 //! offsets) and a mesh's or node's default weights; a clip's weights channels move them in the
 //! [Pose], and [morphed] gives a primitive with its targets blended in.
 //!
-//! **Not read yet**: cameras, a morph target's tangent offsets, and Draco or meshopt compression
+//! **Cameras** are read as [Model.cameras], which nodes place ([Node.camera]); a camera looks
+//! down its node's -Z, its up the node's +Y ([placed_cameras]).
+//!
+//! **Not read yet**: a morph target's tangent offsets, and Draco or meshopt compression
 //! — a model needing one of the compressions is refused, saying so.
 
 import std.math.{ Vec3, Quat, Mat4 }
@@ -51,6 +54,8 @@ pub struct Model {
   animations: []Animation,
   /// `KHR_lights_punctual`'s lights, which nodes place ([Node.light]).
   lights: []Light = [],
+  /// The file's cameras, which nodes place ([Node.camera]).
+  cameras: []Camera = [],
 }
 
 /// A mesh: its primitives, each drawn on its own with its own material.
@@ -402,6 +407,8 @@ pub struct Node {
   matrix: Maybe<Mat4>,
   /// Into [Model.lights], -1 for none: the light sits at the node's origin, shining down its -Z.
   light: i64 = -1,
+  /// Into [Model.cameras], -1 for none: the camera sits at the node's origin, looking down its -Z.
+  camera: i64 = -1,
   /// Its mesh's morph weights, where the node sets its own; empty to take the mesh's.
   weights: []f32 = [],
 }
@@ -431,6 +438,29 @@ pub struct PlacedLight {
   light: Light,
   position: Vec3,
   direction: Vec3,
+}
+
+/// A camera: a perspective one's view up and down (`yfov`, radians) and the width over height it
+/// was made for (`aspect`, 0 where the file leaves it to the viewport), or an orthographic one's
+/// half width and half height (`xmag`, `ymag`); both's nearest and furthest depth drawn
+/// (`zfar` 0 for none: a perspective camera seeing for ever).
+pub struct Camera {
+  name: string,
+  orthographic: bool,
+  yfov: f32,
+  aspect: f32,
+  xmag: f32,
+  ymag: f32,
+  znear: f32,
+  zfar: f32,
+}
+
+/// A camera where its node is: the node it is on and that node's world matrix, which places the
+/// camera at its origin looking down its -Z, its +Y up.
+pub struct PlacedCamera {
+  camera: Camera,
+  node: i64,
+  world: Mat4,
 }
 
 /// A scene: the roots of what it shows.

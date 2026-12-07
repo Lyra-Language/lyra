@@ -4,6 +4,7 @@ import std.gltf.{
   Model,
   Pose,
   PlacedLight,
+  PlacedCamera,
   Directional,
   Point,
   Spot,
@@ -153,6 +154,58 @@ pub let camera = pure (
   out.push(eye.y)
   out.push(eye.z)
   out
+}
+
+/// A file's camera (`std.gltf`'s [PlacedCamera]) seeing the model as `transform` places it, for a
+/// target of `width` × `height`: the floats [frame] takes. The camera is moved with the model — its
+/// node's world matrix under `transform` — so it sees what it was placed to; what it sees keeps its
+/// own depths, the view undoing the framing's scale. A perspective camera keeps its view up and
+/// down and an orthographic one its height, each as wide as the target is, so nothing stretches.
+pub let file_camera = pure (
+  placed: PlacedCamera,
+  transform: Mat4,
+  width: i64,
+  height: i64
+) -> []f32 => {
+  let aspect = if height > 0 { f32(width) / f32(height) } else { 1.0 }
+  let world = transform * placed.world
+  let view = world.inverse()
+  let c = placed.camera
+  let near = if c.znear > 0.0 { c.znear } else { 0.01 }
+  let projection = if c.orthographic {
+    orthographic(c.ymag * aspect, c.ymag, near, c.zfar)
+  } else if c.zfar > near {
+    perspective(c.yfov, aspect, near, c.zfar)
+  } else { endless_perspective(c.yfov, aspect, near) }
+  let eye = world.point(Vec3.zero())
+  var out: []f32 = []
+  for v in view.m { out.push(v) }
+  for v in projection.m { out.push(v) }
+  out.push(eye.x)
+  out.push(eye.y)
+  out.push(eye.z)
+  out
+}
+
+// An orthographic projection `xmag` and `ymag` either side of the middle, depth 0 at `near` and 1
+// at `far` (100 past it where there is none), looking down -z.
+let orthographic = pure noalloc (xmag: f32, ymag: f32, near: f32, far: f32) -> Mat4 => {
+  let f = if far > near { far } else { near + 100.0 }
+  var m = Mat4.identity()
+  m.m[0] = 1.0 / xmag
+  m.m[5] = 1.0 / ymag
+  m.m[10] = 1.0 / (near - f)
+  m.m[14] = near / (near - f)
+  m
+}
+
+// A perspective projection with no far plane (glTF's camera with no `zfar`): depth 0 at `near`,
+// nearing 1 for ever.
+let endless_perspective = pure noalloc (fovy: f32, aspect: f32, near: f32) -> Mat4 => {
+  var m = perspective(fovy, aspect, near, near * 2.0)
+  m.m[10] = -1.0
+  m.m[14] = 0.0 - near
+  m
 }
 
 /// How [draw_model] lights a model: the viewer's key and fill lights and sky; the file's own

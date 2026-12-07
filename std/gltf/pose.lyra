@@ -101,6 +101,18 @@ impl Model {
     out
   }
 
+  /// The cameras the shown nodes carry, placed by `worlds` (its nodes' world matrices,
+  /// [world_matrices]), in the order the nodes are shown.
+  pub let placed_cameras = pure (self, worlds: []Mat4) -> []PlacedCamera => {
+    var out: []PlacedCamera = []
+    for n in self.shown_nodes() {
+      let i = self.nodes[n].camera
+      if i < 0 || i >= self.cameras.len() || n >= worlds.len() { continue }
+      out.push(PlacedCamera { camera: self.cameras[i], node: n, world: worlds[n] })
+    }
+    out
+  }
+
   /// Every node's world transform under `pose`: its own, then its parent's and so up.
   pub let world_matrices = pure (self, pose: Pose) -> []Mat4 => {
     var worlds: []Mat4 = [Mat4.identity(); self.nodes.len()]

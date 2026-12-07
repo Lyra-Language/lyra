@@ -809,6 +809,10 @@ ones (glTF's `BLEND`) furthest first with depth not written.
 - **Four pipelines**: blended or not, back faces culled or not (glTF's `doubleSided`);
   counter-clockwise front faces, depth `LESS_OR_EQUAL` into D32 (else D24, D16). 4× MSAA where
   the swapchain format allows it, resolved and blitted (`LYRA_GPU3D_NOMSAA` turns it off).
+- **`file_camera(placed, transform, w, h)`** gives the camera floats for a file's camera
+  (`std.gltf`'s `placed_cameras`): its view is the inverse of its world matrix, its projection
+  perspective (endless where `zfar` is missing) or orthographic, at the window's aspect rather
+  than the camera's `aspectRatio`, so nothing stretches.
 - **A skinned mesh is placed by its joints alone**, as glTF says, its node's transform
   ignored; a rigid one by its node's world matrix.
 - **Morph targets are blended on the CPU**: `upload` gives each node whose mesh has targets its

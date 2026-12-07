@@ -189,7 +189,25 @@ pub let parse_gltf = pure (
     ).elements().map(
       light_of
     ),
+    cameras: field(doc, "cameras").elements().map(camera_of),
   })
+}
+
+// A camera, by its type: a perspective one's yfov, aspect ratio (0 for none), znear and zfar (0
+// for none); an orthographic one's xmag, ymag, znear and zfar.
+let camera_of = pure (c: JsonValue) -> Camera => {
+  let orthographic = field(c, "type").as_text().unwrap_or("") == "orthographic"
+  let p = field(c, if orthographic { "orthographic" } else { "perspective" })
+  Camera {
+    name: field(c, "name").as_text().unwrap_or(""),
+    orthographic: orthographic,
+    yfov: f32(field(p, "yfov").as_number().unwrap_or(0.8)),
+    aspect: f32(field(p, "aspectRatio").as_number().unwrap_or(0.0)),
+    xmag: f32(field(p, "xmag").as_number().unwrap_or(1.0)),
+    ymag: f32(field(p, "ymag").as_number().unwrap_or(1.0)),
+    znear: f32(field(p, "znear").as_number().unwrap_or(0.01)),
+    zfar: f32(field(p, "zfar").as_number().unwrap_or(0.0)),
+  }
 }
 
 // A `KHR_lights_punctual` light, its defaults the extension's: white, intensity 1, no range, a
@@ -754,6 +772,7 @@ let node_of = pure (n: JsonValue) -> Node => {
     ).as_int().unwrap_or(
       -1
     ),
+    camera: field(n, "camera").as_int().unwrap_or(-1),
     weights: number_list(field(n, "weights")),
   }
 }

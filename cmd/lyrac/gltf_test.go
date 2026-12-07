@@ -168,6 +168,13 @@ let report = (m: Model) -> void => {
   for p in m.placed_lights(rest) {
     println("placed ${p.light.name} at ${vec(p.position)} toward ${vec(p.direction)}")
   }
+  for c in m.cameras {
+    let kind = if c.orthographic { "orthographic" } else { "perspective" }
+    println("camera ${c.name} ${kind} yfov ${f(c.yfov)} aspect ${f(c.aspect)} mag ${f(c.xmag)} ${f(c.ymag)} depth ${f(c.znear)} to ${f(c.zfar)}")
+  }
+  for p in m.placed_cameras(rest) {
+    println("placed camera ${p.camera.name} on node ${p.node} at ${vec(p.world.point(Vec3.zero()))}")
+  }
 }
 
 let target_name = pure (t: Target) -> string => match t {
@@ -296,6 +303,15 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		// under its matrix's scale of 2, each down its -Z, unit length.
 		"placed  at (0.000 1.000 0.000) toward (0.000 0.000 -1.000)",
 		"placed torch at (1.000 1.000 3.000) toward (0.000 0.000 -1.000)",
+		// A perspective camera and an orthographic one as written, and a perspective one with
+		// glTF's defaults left to the viewport: no aspect ratio, no far plane.
+		"camera eye perspective yfov 0.500 aspect 1.500 mag 1.000 1.000 depth 0.100 to 50.000",
+		"camera  orthographic yfov 0.800 aspect 0.000 mag 2.000 3.000 depth 0.500 to 20.000",
+		"camera  perspective yfov 1.000 aspect 0.000 mag 1.000 1.000 depth 0.200 to 0.000",
+		// Placed by their nodes in the order shown — j0 at (1,1,0), the spline node at the
+		// root's (0,1,0) — and the third, on no node, not at all.
+		"placed camera  on node 1 at (1.000 1.000 0.000)",
+		"placed camera eye on node 3 at (0.000 1.000 0.000)",
 	}
 	var want []string
 	for range 3 {
@@ -485,10 +501,17 @@ func gltfFixture() ([]byte, map[string]any) {
 		"nodes": []any{
 			map[string]any{"name": "root", "children": []any{1, 3}, "translation": []any{0, 1, 0}, "mesh": 0, "skin": 0,
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 1}}},
-			map[string]any{"name": "j0", "children": []any{2}, "translation": []any{1, 0, 0}},
+			map[string]any{"name": "j0", "children": []any{2}, "translation": []any{1, 0, 0}, "camera": 1},
 			map[string]any{"name": "j1", "matrix": []any{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 3, 1},
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 0}}},
-			map[string]any{"name": "spline"},
+			map[string]any{"name": "spline", "camera": 0},
+		},
+		"cameras": []any{
+			map[string]any{"name": "eye", "type": "perspective",
+				"perspective": map[string]any{"yfov": 0.5, "aspectRatio": 1.5, "znear": 0.1, "zfar": 50}},
+			map[string]any{"type": "orthographic",
+				"orthographic": map[string]any{"xmag": 2, "ymag": 3, "znear": 0.5, "zfar": 20}},
+			map[string]any{"type": "perspective", "perspective": map[string]any{"yfov": 1, "znear": 0.2}},
 		},
 		"meshes": []any{map[string]any{"name": "body", "primitives": []any{
 			map[string]any{"attributes": attrs, "indices": 5, "material": 0, "targets": []any{map[string]any{"POSITION": 17}}},
@@ -611,7 +634,7 @@ func makeGLB(doc, bin []byte) []byte {
 // examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
 // clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
 // view: the reference's background at the corners, the model in the middle; and lit by an
-// environment map, which is drawn behind it. Skipped where SDL
+// environment map, which is drawn behind it; and through the file's own camera. Skipped where SDL
 // finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
 func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	t.Parallel()
@@ -637,7 +660,7 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 		t.Fatalf("--check: %v\n%s", err, printed)
 	}
 	for _, line := range []string{
-		"1 meshes (3 primitives, 4 triangles), 1 materials, 1 images, 1 skins, 1 clips",
+		"1 meshes (3 primitives, 4 triangles), 1 materials, 1 images, 1 skins, 1 clips, 2 lights, 3 cameras",
 		"ok    framed to size FIT",
 		"ok    the rest pose draws something",
 		"ok      its middle draws something",
@@ -714,6 +737,23 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	if before, after := middleX(frame), middleX(movedFrame); after < 0 || before-after < 200 {
 		t.Errorf("moving the camera right moved the model's middle from x %.0f to %.0f, not 200 or more left", before, after)
 	}
+	// Through the file's first camera (`--camera 0`), the frame is another than the viewer's.
+	through := filepath.Join(dir, "through.png")
+	if printed, err := command(t, bin, "--shot", through, model, "--camera", "0").CombinedOutput(); err != nil {
+		t.Fatalf("--shot --camera: %v\n%s", err, printed)
+	}
+	a, err := os.ReadFile(shot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(a, b) {
+		t.Errorf("the shot through the file's camera is the viewer camera's")
+	}
+
 	// Lit by an environment (`--env-lit`) — a 16 × 8 panorama, blue above the horizon and red
 	// below — the environment is drawn behind the model: the top corners look up into the blue,
 	// the bottom ones down into the red, and neither is the background.
