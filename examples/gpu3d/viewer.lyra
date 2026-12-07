@@ -7,14 +7,14 @@ module main
 //!   lyrac run examples/gpu3d/viewer.lyra -- --check path/to/model.glb
 //!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
 //!     [--yaw 30 --pitch 15 --zoom 1] [--forward 0 --right 0 --up 0]
-//!     [--own-lights]
+//!     [--own-lights | --env-lit] [--env path/to/environment.hdr]
 //!
 //! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
 //! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an animated model, the arrow keys
 //! step between its clips, L steps the lighting from the viewer's own to the file's lights
-//! alone (`KHR_lights_punctual`, where it has any) to none (each material shown unlit), and R
-//! resets the view. Drop another file on the window to open that
+//! alone (`KHR_lights_punctual`, where it has any) to an environment map (image-based lighting,
+//! with the file's lights) to none (each material shown unlit), and R resets the view. Drop another file on the window to open that
 //! instead.
 //!
 //! **It shows a model as `examples/raylib/gltf_viewer.lyra` does**, which it is compared
@@ -22,6 +22,11 @@ module main
 //! model's bounds centred on the origin, turned, and scaled so its largest side is [FIT] — and
 //! the same camera. `--shot` draws one frame at the reference's view (30° round, 15° down) into
 //! a PNG, which is how the two are compared.
+//!
+//! **The environment** is a Radiance HDR panorama, `--env`'s or [DEFAULT_ENVIRONMENT] (Poly
+//! Haven's Artist Workshop, CC0, at 1k), read by `std.hdr` and prefiltered on the GPU
+//! (`bindings.gpu3d`'s `environment`); it is how the Khronos sample viewer, whose screenshots
+//! the sample models carry, lights them. `--env-lit` draws a shot by it.
 //!
 //! **Everything about the model is Lyra's**: `std.gltf` (or `std.obj`) reads it, poses it at a
 //! clip's time and works out its joints; `bindings.gpu3d` only keeps vertex buffers and textures
@@ -37,7 +42,8 @@ import std.obj.{ read_obj }
 import std.math.{ Vec3, Quat, Mat4, translation, scaling }
 import std.path
 import std.png.{ write_png }
-import std.io.{ write_bytes }
+import std.hdr.{ read_hdr }
+import std.io.{ write_bytes, read_bytes }
 import bindings.gpu3d.{
   Gpu3d,
   Uploaded,
@@ -48,6 +54,11 @@ import bindings.gpu3d.{
   release,
   camera,
   draw_model,
+  environment,
+  Lighting,
+  ViewerLights,
+  FileLights,
+  EnvironmentLight,
   frame,
   keep_frames,
   read
@@ -116,6 +127,10 @@ const FAST: f32 = 3.0
 const SHOT_YAW: f32 = 30.0
 const SHOT_PITCH: f32 = 15.0
 
+/// The environment lighting by default: beside this file, from `lyra/`, where the usage above
+/// runs the viewer.
+const DEFAULT_ENVIRONMENT: string = "examples/gpu3d/environment.hdr"
+
 /// The reference's background, rgb(236, 238, 242).
 const BACKGROUND: []f32 = [0.9255, 0.9333, 0.949, 1.0]
 
@@ -154,11 +169,41 @@ let main = () -> u8 => {
           number_flag(args, "--up", 0.0)
         ),
       }
-      return run_shot(models[0], out, clip, time, has_flag(args, "--own-lights"), turn)
+      let lighting = if has_flag(args, "--env-lit") {
+        ENVIRONMENT
+      } else if has_flag(args, "--own-lights") { FILE_LIGHTS } else { VIEWER_LIGHTS }
+      return run_shot(models[0], out, clip, time, lighting, environment_path(args), turn)
     },
     None => {},
   }
-  run_viewer(paths)
+  run_viewer(paths, environment_path(args))
+}
+
+/// The environment `--env` names, or [DEFAULT_ENVIRONMENT].
+let environment_path = pure (args: []string) -> string =>
+  value_of(args, "--env").unwrap_or(DEFAULT_ENVIRONMENT)
+
+/// The HDR panorama at `path` given to the renderer as its environment; false (and why, said)
+/// where it cannot be read.
+let load_environment = (g: Gpu3d, path: string) -> bool => {
+  let bytes = match read_bytes(path) {
+    Some(b) => b,
+    None => {
+      println("no environment: cannot read ${path}")
+      return false
+    },
+  }
+  match read_hdr(bytes) {
+    Ok(h) => {
+      if environment(g, h.width, h.height, h.rgb) { return true }
+      println("no environment: ${path} could not be put on the GPU")
+      false
+    },
+    Err(why) => {
+      println("no environment: ${path}: ${why}")
+      false
+    },
+  }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -213,13 +258,28 @@ let worlds_at = pure (o: ref Opened, clip: i64, time: f32) -> []Mat4 =>
 /// The viewer's ways of lighting a model, which L steps through.
 const VIEWER_LIGHTS: i64 = 0
 const FILE_LIGHTS: i64 = 1
-const NO_LIGHTS: i64 = 2
+const ENVIRONMENT: i64 = 2
+const NO_LIGHTS: i64 = 3
 
-/// The lighting after `now`: the file's own only where it has some.
-let next_lighting = pure (now: i64, file_has_lights: bool) -> i64 => {
-  let next = (now + 1) % 3
-  if next == FILE_LIGHTS && !file_has_lights { NO_LIGHTS } else { next }
+/// The lighting after `now`: the file's own only where it has some, the environment only where
+/// one was read.
+let next_lighting = pure (
+  now: i64,
+  file_has_lights: bool,
+  has_environment: bool
+) -> i64 => {
+  var next = (now + 1) % 4
+  if next == FILE_LIGHTS && !file_has_lights { next = ENVIRONMENT }
+  if next == ENVIRONMENT && !has_environment { next = NO_LIGHTS }
+  next
 }
+
+/// How [draw_model] lights a model the viewer lights as `lighting` says (an unlit one is drawn
+/// unlit by its materials, [unlit], under any).
+let lighting_of = pure (lighting: i64) -> Lighting =>
+  if lighting == FILE_LIGHTS {
+    FileLights
+  } else if lighting == ENVIRONMENT { EnvironmentLight } else { ViewerLights }
 
 /// Whether the model open has lights of its own.
 let has_lights = pure (opened: Maybe<Opened>) -> bool => match opened {
@@ -300,7 +360,7 @@ struct Viewing {
   playing: bool,
   /// Seconds into the clip.
   time: f32,
-  /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS] or [NO_LIGHTS].
+  /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS], [ENVIRONMENT] or [NO_LIGHTS].
   lighting: i64,
 }
 
@@ -319,7 +379,7 @@ let fresh = pure () -> Viewing => Viewing {
   lighting: VIEWER_LIGHTS,
 }
 
-let run_viewer = (paths: []string) -> u8 => {
+let run_viewer = (paths: []string, environment_at: string) -> u8 => {
   if !init(INIT_VIDEO) {
     println("no SDL video")
     return 1
@@ -347,6 +407,7 @@ let run_viewer = (paths: []string) -> u8 => {
     },
   }
   println("drawing with ${driver(g)}")
+  let has_environment = load_environment(g, environment_at)
   var opened: Maybe<Opened> = None
   var v = fresh()
   if paths.len() > 0 { opened = swap_model(g, window, opened, paths[0]) }
@@ -370,10 +431,11 @@ let run_viewer = (paths: []string) -> u8 => {
               v.clip = clip
               v.lighting = lighting
             } else if k == KEY_L {
-              v.lighting = next_lighting(v.lighting, has_lights(opened))
+              v.lighting = next_lighting(v.lighting, has_lights(opened), has_environment)
               println(match v.lighting {
                 0 => "lit by the viewer's lights",
                 1 => "lit by the file's own lights alone",
+                2 => "lit by the environment (and the file's own lights)",
                 _ => "unlit",
               })
             } else if k == KEY_RIGHT || k == KEY_LEFT {
@@ -442,7 +504,7 @@ let run_viewer = (paths: []string) -> u8 => {
           framing(o, v.yaw, v.pitch, v.zoom),
           view_for(w, h, v.moved),
           BACKGROUND,
-          v.lighting == FILE_LIGHTS
+          lighting_of(v.lighting)
         ) {
           delay(16)
         }
@@ -588,7 +650,8 @@ let run_shot = (
   out: string,
   clip: i64,
   time: f32,
-  own_lights: bool,
+  lighting: i64,
+  environment_at: string,
   turn: Turn
 ) -> u8 => {
   match with_window((g: Gpu3d, window: Window) -> u8 => {
@@ -599,14 +662,17 @@ let run_shot = (
         return 1
       },
     }
-    if own_lights && o.model.lights.len() == 0 { println("${path} has no lights of its own") }
+    if lighting == FILE_LIGHTS && o.model.lights.len() == 0 {
+      println("${path} has no lights of its own")
+    }
+    if lighting == ENVIRONMENT && !load_environment(g, environment_at) { return 1 }
     match drawn(
       g,
       window,
       o,
       clip,
       time,
-      own_lights,
+      lighting_of(lighting),
       framing(o, turn.yaw, turn.pitch, turn.zoom),
       turn.moved
     ) {
@@ -674,7 +740,7 @@ let run_check = (path: string) -> u8 => {
         o,
         -1,
         0.0,
-        false,
+        ViewerLights,
         framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
         Vec3.zero()
       )),
@@ -697,7 +763,7 @@ let run_check = (path: string) -> u8 => {
           o,
           c,
           half,
-          false,
+          ViewerLights,
           framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
           Vec3.zero()
         )),
@@ -748,7 +814,7 @@ let drawn = (
   o: ref Opened,
   clip: i64,
   time: f32,
-  own_lights: bool,
+  lighting: Lighting,
   framed: Mat4,
   moved: Vec3
 ) -> Maybe<(i64, i64, []u32)> => {
@@ -764,7 +830,7 @@ let drawn = (
       framed,
       view_for(w, h, moved),
       BACKGROUND,
-      own_lights
+      lighting
     ) {
       return read(g, w * h * 4)
     }
@@ -851,7 +917,8 @@ const VALUED_FLAGS: []string = [
   "--zoom",
   "--forward",
   "--right",
-  "--up"
+  "--up",
+  "--env"
 ]
 
 /// The arguments that are not flags or a flag's value.

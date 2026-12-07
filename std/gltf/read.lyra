@@ -269,6 +269,20 @@ const TEXTURE_PATHS: []string = [
   "normalTexture",
   "occlusionTexture",
   "emissiveTexture",
+  "extensions/KHR_materials_transmission/transmissionTexture",
+  "extensions/KHR_materials_volume/thicknessTexture",
+  "extensions/KHR_materials_clearcoat/clearcoatTexture",
+  "extensions/KHR_materials_clearcoat/clearcoatRoughnessTexture",
+  "extensions/KHR_materials_clearcoat/clearcoatNormalTexture",
+  "extensions/KHR_materials_sheen/sheenColorTexture",
+  "extensions/KHR_materials_sheen/sheenRoughnessTexture",
+  "extensions/KHR_materials_specular/specularTexture",
+  "extensions/KHR_materials_specular/specularColorTexture",
+  "extensions/KHR_materials_anisotropy/anisotropyTexture",
+  "extensions/KHR_materials_iridescence/iridescenceTexture",
+  "extensions/KHR_materials_iridescence/iridescenceThicknessTexture",
+  "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionTexture",
+  "extensions/KHR_materials_diffuse_transmission/diffuseTransmissionColorTexture",
 ]
 
 /// The extensions a file may require that this reader honours (or may ignore and still draw
@@ -280,6 +294,15 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_mesh_quantization",
   "KHR_animation_pointer",
   "KHR_lights_punctual",
+  "KHR_materials_transmission",
+  "KHR_materials_volume",
+  "KHR_materials_ior",
+  "KHR_materials_clearcoat",
+  "KHR_materials_sheen",
+  "KHR_materials_specular",
+  "KHR_materials_anisotropy",
+  "KHR_materials_iridescence",
+  "KHR_materials_diffuse_transmission",
 ]
 
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
@@ -598,7 +621,70 @@ let material_of = pure (m: JsonValue) -> Material => {
     coat,
     "clearcoatRoughnessFactor"
   ).as_number().unwrap_or(0.0))
+  let transmission = field(ext, "KHR_materials_transmission")
+  out.transmission_texture = texture_ref(field(transmission, "transmissionTexture"), "")
+  out.thickness_texture = texture_ref(field(volume, "thicknessTexture"), "")
+  out.clearcoat_texture = texture_ref(field(coat, "clearcoatTexture"), "")
+  out.clearcoat_roughness_texture = texture_ref(
+    field(coat, "clearcoatRoughnessTexture"),
+    ""
+  )
+  out.clearcoat_normal_texture = texture_ref(
+    field(coat, "clearcoatNormalTexture"),
+    "scale"
+  )
+  let sheen = field(ext, "KHR_materials_sheen")
+  out.sheen_color = vec3_field(sheen, "sheenColorFactor", 0.0)
+  out.sheen_roughness = number_field(sheen, "sheenRoughnessFactor", 0.0)
+  out.sheen_color_texture = texture_ref(field(sheen, "sheenColorTexture"), "")
+  out.sheen_roughness_texture = texture_ref(field(sheen, "sheenRoughnessTexture"), "")
+  let specular = field(ext, "KHR_materials_specular")
+  out.specular = number_field(specular, "specularFactor", 1.0)
+  out.specular_color = vec3_field(specular, "specularColorFactor", 1.0)
+  out.specular_texture = texture_ref(field(specular, "specularTexture"), "")
+  out.specular_color_texture = texture_ref(field(specular, "specularColorTexture"), "")
+  let anisotropy = field(ext, "KHR_materials_anisotropy")
+  out.anisotropy_strength = number_field(anisotropy, "anisotropyStrength", 0.0)
+  out.anisotropy_rotation = number_field(anisotropy, "anisotropyRotation", 0.0)
+  out.anisotropy_texture = texture_ref(field(anisotropy, "anisotropyTexture"), "")
+  let film = field(ext, "KHR_materials_iridescence")
+  out.iridescence = number_field(film, "iridescenceFactor", 0.0)
+  out.iridescence_ior = number_field(film, "iridescenceIor", 1.3)
+  out.iridescence_thickness_min = number_field(film, "iridescenceThicknessMinimum", 100.0)
+  out.iridescence_thickness_max = number_field(film, "iridescenceThicknessMaximum", 400.0)
+  out.iridescence_texture = texture_ref(field(film, "iridescenceTexture"), "")
+  out.iridescence_thickness_texture = texture_ref(
+    field(film, "iridescenceThicknessTexture"),
+    ""
+  )
+  let diffuse = field(ext, "KHR_materials_diffuse_transmission")
+  out.diffuse_transmission = number_field(diffuse, "diffuseTransmissionFactor", 0.0)
+  out.diffuse_transmission_color = vec3_field(
+    diffuse,
+    "diffuseTransmissionColorFactor",
+    1.0
+  )
+  out.diffuse_transmission_texture = texture_ref(
+    field(diffuse, "diffuseTransmissionTexture"),
+    ""
+  )
+  out.diffuse_transmission_color_texture = texture_ref(
+    field(diffuse, "diffuseTransmissionColorTexture"),
+    ""
+  )
   out
+}
+
+let number_field = pure (v: JsonValue, key: string, fallback: f32) -> f32 =>
+  f32(field(v, key).as_number().unwrap_or(f64(fallback)))
+
+let vec3_field = pure (v: JsonValue, key: string, fallback: f32) -> Vec3 => {
+  let a = field(v, key)
+  Vec3 {
+    x: number_at(a, 0, fallback),
+    y: number_at(a, 1, fallback),
+    z: number_at(a, 2, fallback)
+  }
 }
 
 // A material's texture slot: its index, coordinate set and transform, and `strength_key`'s

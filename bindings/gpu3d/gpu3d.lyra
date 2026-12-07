@@ -8,7 +8,9 @@ module bindings.gpu3d
 //! **The lighting is the reference viewer's** (`examples/raylib/gltf_viewer.lyra`): a key and a
 //! fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens, normal
 //! mapping by a per-pixel tangent frame, emission and clearcoat; and transmission refracting the
-//! frame the opaque draws made, through a volume ([TRANSMIT]).
+//! frame the opaque draws made, through a volume ([TRANSMIT]). **Or an environment map's**
+//! ([environment]): image-based lighting, its diffuse light from nine spherical harmonics and
+//! its specular from levels prefiltered for GGX, the environment drawn behind the model.
 //!
 //! Built by `bindings/gpu3d/build.sh` (which `./build.sh` runs) wherever SDL3 is; without it a
 //! stub, whose [create] answers `None`, as it does on a machine with no Vulkan or Metal driver.
@@ -22,17 +24,28 @@ pub type Gpu3d = ^u8
 /// Floats a vertex: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
 pub const VERTEX_FLOATS: i64 = 22
 
-/// Floats a draw: the model matrix (16), the normal matrix (16), then the material (64) —
+/// Floats a draw: the model matrix (16), the normal matrix (16), then the material (196) —
 /// base colour 4; five texture slots (base, metallic-roughness, normal, occlusion, emissive) of
 /// eight each, (uv set, offset x, offset y, rotation) and (scale x, scale y, strength, 0);
 /// (metallic, roughness, alpha mode, alpha cutoff); (emissive rgb, emissive strength);
-/// (transmission, clearcoat, clearcoat roughness, [FLAT] | [UNLIT]); (thickness, index of
-/// refraction, attenuation distance, 0); (attenuation rgb, 0).
-pub const DRAW_FLOATS: i64 = 96
+/// (transmission, clearcoat, clearcoat roughness, flags: [FLAT] | [UNLIT] | the extensions');
+/// (thickness, index of refraction, attenuation distance, 0); (attenuation rgb, 0); the
+/// fourteen extension slots (`std.gltf`'s from `TRANSMISSION_SLOT`), eight each as the first
+/// five but for the last, the [UNITS] unit their texture is bound to (-1 for none); (sheen
+/// rgb, sheen roughness); (specular colour rgb, specular strength); (a dielectric's F0 by its
+/// index of refraction, anisotropy strength, anisotropy rotation, 0); (iridescence, its index
+/// of refraction, its least and most thickness); (diffuse transmission colour rgb, factor).
+pub const DRAW_FLOATS: i64 = 228
 
 /// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
-/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED]) and, skinned, its first joint in the frame's.
-pub const DRAW_INTS: i64 = 8
+/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED]), skinned its first joint in the frame's, and
+/// the textures bound to its [UNITS] extension units (-1 for none).
+pub const DRAW_INTS: i64 = 17
+
+/// How many textures a draw's extension slots may bind between them: SDL_GPU's sixteen
+/// samplers a stage, but for the five core slots, the refraction's copy of the frame and the
+/// environment map.
+pub const UNITS: i64 = 9
 
 /// A draw's flags: blended over what is behind (depth not written), back faces drawn,
 /// positioned by joints.
@@ -47,6 +60,14 @@ pub const TRANSMIT: i64 = 16
 /// the base colour shown unlit.
 pub const FLAT: f32 = 1.0
 pub const UNLIT: f32 = 2.0
+/// More of a material's flags: which `KHR_materials` extensions' shading it needs —
+/// `_specular` (or an index of refraction but 1.5's), `_sheen`, `_anisotropy`, `_iridescence`,
+/// `_diffuse_transmission`. (4 is the refraction's, set as the frame is drawn.)
+pub const SPECULAR: f32 = 8.0
+pub const SHEEN: f32 = 16.0
+pub const ANISOTROPY: f32 = 32.0
+pub const IRIDESCENCE: f32 = 64.0
+pub const DIFFUSE_TRANSMISSION: f32 = 128.0
 
 /// Floats a camera: the view matrix (16), the projection (16), the eye's position (3).
 pub const CAMERA_FLOATS: i64 = 35
@@ -54,7 +75,8 @@ pub const CAMERA_FLOATS: i64 = 35
 /// The most of a file's own lights a frame is lit by.
 pub const MAX_LIGHTS: i64 = 8
 
-/// Floats a frame's lights: a count and whether they light alone (4), then each light's position
+/// Floats a frame's lights: a count, whether they light alone, whether the [environment] lights
+/// the frame (with them), and 0 (4); then each light's position
 /// and range, direction and kind (0 directional, 1 point, 2 spot), colour times intensity, and
 /// the cosines of its outer and inner cones — four floats each, [MAX_LIGHTS] of each in turn.
 pub const LIGHT_FLOATS: i64 = 132
@@ -115,12 +137,21 @@ pub let texture = (
   if id < 0 { None } else { Some(id) }
 }
 
+/// `rgb` (`width` × `height`, three linear floats a pixel — an equirectangular panorama, as
+/// `std.hdr` reads one) kept as the environment a frame whose lights ask for it is lit by and
+/// drawn over, prefiltered on the GPU; false where it could not be made (or there is no GPU).
+pub let environment = (g: Gpu3d, width: i64, height: i64, rgb: []f32) -> bool => {
+  if width < 2 || height < 2 || rgb.len() < width * height * 3 { return false }
+  unsafe { lyra_gpu3d_environment(g, rgb.data(), width, height) }
+}
+
 /// Texture `id` let go; false where it is none.
 pub let release_texture = (g: Gpu3d, id: i64) -> bool =>
   unsafe { lyra_gpu3d_release_texture(g, id) }
 
 /// A frame: cleared to `clear` (RGBA, 0–1), seen by `camera` ([CAMERA_FLOATS]), lit by `lights`
-/// ([LIGHT_FLOATS], a file's own; empty for the viewer's key and fill lights and sky), `draws`
+/// ([LIGHT_FLOATS], a file's own, or the [environment] and them; empty for the viewer's key and
+/// fill lights and sky), `draws`
 /// ([DRAW_FLOATS] each, with [DRAW_INTS] each in `ints`) drawn in order with `joints` (16
 /// floats a joint) for the skinned ones, shown. False when no frame could be drawn.
 pub let frame = (
@@ -190,6 +221,7 @@ unsafe extern lyra_gpu3d_texture: (
   wrap_t: i64
 ) -> i64
 unsafe extern lyra_gpu3d_release_texture: (g: Gpu3d, id: i64) -> bool
+unsafe extern lyra_gpu3d_environment: (g: Gpu3d, rgb: ^f32, w: i64, h: i64) -> bool
 unsafe extern lyra_gpu3d_frame: (
   g: Gpu3d,
   clear: ^f32,

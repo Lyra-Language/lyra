@@ -14,7 +14,9 @@ import std.gltf.{
   Opaque,
   Mask,
   Blend,
-  TRIANGLES
+  TRIANGLES,
+  TRANSMISSION_SLOT,
+  EXTENSION_SLOTS
 }
 import std.math.{ Vec3, Mat4, look_at, perspective }
 import std.png.{ read_png }
@@ -153,10 +155,15 @@ pub let camera = pure (
   out
 }
 
+/// How [draw_model] lights a model: the viewer's key and fill lights and sky; the file's own
+/// lights alone (`KHR_lights_punctual`); or the [environment] given, with the file's lights.
+pub data Lighting = ViewerLights | FileLights | EnvironmentLight
+
 /// One frame of `model` drawn in `pose` (its nodes placed, morphed and its materials as a clip
 /// has them, `std.gltf`'s `posed` or `rest_pose`) under `transform`, seen by `camera`: every opaque
 /// primitive; then every transmissive one ([TRANSMIT]), refracting what the opaque ones drew;
 /// then every blended one, furthest first, depth not written, so a pane behind another shows.
+/// Lit as `lighting` says.
 pub let draw_model = (
   g: Gpu3d,
   model: Model,
@@ -165,17 +172,22 @@ pub let draw_model = (
   transform: Mat4,
   camera: []f32,
   clear: []f32,
-  own_lights: bool
+  lighting: Lighting
 ) -> bool => {
   let eye = Vec3 { x: camera[32], y: camera[33], z: camera[34] }
   let worlds = model.world_matrices(pose)
-  let lights = if own_lights {
-    light_floats(model.placed_lights(worlds), transform)
-  } else { [] }
+  let lights = match lighting {
+    ViewerLights => [],
+    FileLights => light_floats(model.placed_lights(worlds), transform, false),
+    EnvironmentLight => light_floats(model.placed_lights(worlds), transform, true),
+  }
   var opaque: []Draw = []
   var refracting: []Draw = []
   var through: []Draw = []
   var joints: []f32 = []
+  // How much `transform` scales the model, which a volume's attenuation distance, in the
+  // world's units, is scaled by too — as its thickness is, by the whole draw's matrix.
+  let scale = transform.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length()
   for n in model.shown_nodes() {
     let node = model.nodes[n]
     if node.mesh < 0 || node.mesh >= model.meshes.len() || node.mesh >= up.meshes.len() { continue }
@@ -210,11 +222,14 @@ pub let draw_model = (
       if refracts { flags = flags | TRANSMIT }
       if material.double_sided { flags = flags | DOUBLE_SIDED }
       if skinned { flags = flags | SKINNED }
+      let (units, bound) = extension_units(material, up.textures)
       var floats: []f32 = []
       for v in place.m { floats.push(v) }
       for v in normals.m { floats.push(v) }
-      for v in material_floats(material, p.normals.len() == 0) { floats.push(v) }
-      let ints = [id,
+      for v in material_floats(material, p.normals.len() == 0, units, scale) {
+        floats.push(v)
+      }
+      var ints = [id,
         texture_of(material.base_color_texture, up.textures),
         texture_of(material.metallic_roughness_texture, up.textures),
         texture_of(material.normal_texture, up.textures),
@@ -222,6 +237,7 @@ pub let draw_model = (
         texture_of(material.emissive_texture, up.textures),
         flags,
         if skinned { first } else { 0 }]
+      for t in bound { ints.push(t) }
       let middle = place.point(p.min.lerp(p.max, 0.5))
       let d = Draw { floats: floats, ints: ints, distance: (middle - eye).length() }
       if see_through {
@@ -248,16 +264,21 @@ pub let draw_model = (
   frame(g, clear, camera, lights, draws, ints, joints)
 }
 
-// The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]), lighting alone, moved
-// by `transform` as the model is. **A point or spot light is kept as bright where it shines**:
+// The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]) — lighting alone, or
+// beside the environment where `environment` — moved by `transform` as the model is. **A point or spot light is kept as bright where it shines**:
 // `transform` scales the model by s, so every distance by s, and the intensity is multiplied by
 // s² (it falls with the distance squared) and the range by s. At most [MAX_LIGHTS], the first.
-let light_floats = pure (placed: []PlacedLight, transform: Mat4) -> []f32 => {
+let light_floats = pure (
+  placed: []PlacedLight,
+  transform: Mat4,
+  environment: bool
+) -> []f32 => {
   let count = if placed.len() < MAX_LIGHTS { placed.len() } else { MAX_LIGHTS }
   let s = transform.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length()
   var out: []f32 = [0.0; LIGHT_FLOATS]
   out[0] = f32(count)
-  out[1] = 1.0
+  out[1] = if environment { 0.0 } else { 1.0 }
+  out[2] = if environment { 1.0 } else { 0.0 }
   for i in 0..<count {
     let p = placed[i]
     let l = p.light
@@ -312,8 +333,39 @@ let furthest_first = pure (draws: []Draw) -> []Draw => {
   out
 }
 
-// The material's 64 floats, as mesh.frag reads them.
-let material_floats = pure (m: ref Material, flat: bool) -> []f32 => {
+// Which unit each of the material's extension slots is bound to (-1 for none), and the GPU
+// texture each of the [UNITS] units binds (-1 for none): a texture two slots share — a
+// transmission and a thickness map in one image — bound once. A slot past the last unit goes
+// without, shading as if it had no texture.
+let extension_units = pure (m: ref Material, textures: []i64) -> ([]i64, []i64) => {
+  var units: []i64 = []
+  var bound: []i64 = []
+  for k in 0..<EXTENSION_SLOTS {
+    let t = texture_of(m.texture_in(TRANSMISSION_SLOT + k), textures)
+    var unit = -1
+    if t >= 0 {
+      for u in 0..<bound.len() {
+        if bound[u] == t { unit = u }
+      }
+      if unit < 0 && bound.len() < UNITS {
+        unit = bound.len()
+        bound.push(t)
+      }
+    }
+    units.push(unit)
+  }
+  while bound.len() < UNITS { bound.push(-1) }
+  (units, bound)
+}
+
+// The material's floats ([DRAW_FLOATS] but the matrices), as mesh.frag reads them, its
+// extension slots bound to `units`, the world scaled by `scale`.
+let material_floats = pure (
+  m: ref Material,
+  flat: bool,
+  units: []i64,
+  scale: f32
+) -> []f32 => {
   var out: []f32 = []
   for c in m.base_color { out.push(c) }
   for t in [m.base_color_texture, m.metallic_roughness_texture, m.normal_texture,
@@ -342,17 +394,69 @@ let material_floats = pure (m: ref Material, flat: bool) -> []f32 => {
   out.push(m.transmission)
   out.push(m.clearcoat)
   out.push(m.clearcoat_roughness)
-  out.push((if flat { FLAT } else { 0.0 }) + (if m.unlit { UNLIT } else { 0.0 }))
+  out.push(
+    (if flat { FLAT } else { 0.0 }) + (if m.unlit { UNLIT } else { 0.0 }) + extension_flags(m)
+  )
   out.push(m.thickness)
   out.push(m.ior)
-  out.push(m.attenuation_distance)
+  out.push(m.attenuation_distance * scale)
   out.push(0.0)
   out.push(m.attenuation_color.x)
   out.push(m.attenuation_color.y)
   out.push(m.attenuation_color.z)
   out.push(0.0)
+  for k in 0..<EXTENSION_SLOTS {
+    let t = m.texture_in(TRANSMISSION_SLOT + k)
+    out.push(f32(t.uv_set))
+    out.push(t.offset_x)
+    out.push(t.offset_y)
+    out.push(t.rotation)
+    out.push(t.scale_x)
+    out.push(t.scale_y)
+    out.push(t.strength)
+    out.push(f32(units[k]))
+  }
+  out.push(m.sheen_color.x)
+  out.push(m.sheen_color.y)
+  out.push(m.sheen_color.z)
+  out.push(m.sheen_roughness)
+  out.push(m.specular_color.x)
+  out.push(m.specular_color.y)
+  out.push(m.specular_color.z)
+  out.push(m.specular)
+  let r = (m.ior - 1.0) / (m.ior + 1.0)
+  out.push(r * r)
+  out.push(m.anisotropy_strength)
+  out.push(m.anisotropy_rotation)
+  out.push(0.0)
+  out.push(m.iridescence)
+  out.push(m.iridescence_ior)
+  out.push(m.iridescence_thickness_min)
+  out.push(m.iridescence_thickness_max)
+  out.push(m.diffuse_transmission_color.x)
+  out.push(m.diffuse_transmission_color.y)
+  out.push(m.diffuse_transmission_color.z)
+  out.push(m.diffuse_transmission)
   out
 }
+
+// The extensions whose shading `m` needs, as mesh.frag's flags: none for a material without
+// them, which is then shaded exactly as before they were read.
+let extension_flags = pure (m: ref Material) -> f32 => {
+  let white = Vec3.splat(1.0)
+  let specular = differs(m.specular, 1.0) || differs(m.ior, 1.5) ||
+    (m.specular_color - white).length() > 0.000001 || m.specular_texture.texture >= 0 ||
+    m.specular_color_texture.texture >= 0
+  var flags: f32 = 0.0
+  if specular { flags += SPECULAR }
+  if m.sheen_color.length() > 0.0 { flags += SHEEN }
+  if m.anisotropy_strength > 0.0 { flags += ANISOTROPY }
+  if m.iridescence > 0.0 { flags += IRIDESCENCE }
+  if m.diffuse_transmission > 0.0 { flags += DIFFUSE_TRANSMISSION }
+  flags
+}
+
+let differs = pure noalloc (a: f32, b: f32) -> bool => (a - b).abs() > 0.000001
 
 let texture_of = pure (t: TextureRef, textures: []i64) -> i64 => {
   let i = i64(t.texture)

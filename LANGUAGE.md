@@ -519,14 +519,16 @@ or in data URIs) or a `.glb`; `parse_gltf(bytes, fetch)`, `pure`, is the same ov
 `Primitive` with its attributes as flat `[]f32`, `joints` and `indices` as `[]u32`, whatever
 component type, normalization, stride or sparse accessor the file used), `materials`
 (metallic-roughness, with `KHR_texture_transform`, `KHR_materials_emissive_strength`, `_unlit`,
-`_transmission`, `_ior`, `_volume` and `_clearcoat` read), `textures`, `images` (their bytes, undecoded), `samplers`,
+`_transmission`, `_ior`, `_volume`, `_clearcoat`, `_sheen`, `_specular`, `_anisotropy`,
+`_iridescence` and `_diffuse_transmission` read, textures and all), `textures`, `images` (their bytes, undecoded), `samplers`,
 `nodes`, `scenes`, `skins` and `animations` (each `Channel`'s keys and values as written).
 Posing is the model's methods, all `pure`: `rest_pose()`, `posed(clip, time)` (Linear with
 rotations slerped, Step, CubicSpline; held at a clip's ends), `world_matrices(pose)`,
 `joint_matrices(skin, worlds)`, and `bounds(worlds)`, skinning on the CPU where a mesh has a
 skin. A `Pose` holds the materials too (`pose.material_at(i)`): **`KHR_animation_pointer`**
-channels move a material's texture transforms (the five slots a `Material` has, numbered by
-`BASE_COLOR_SLOT` and the rest) and its base colour, emissive, metallic, roughness and emissive
+channels move a material's texture transforms (the `TEXTURE_SLOTS` slots a `Material` has,
+the core five numbered by `BASE_COLOR_SLOT` and the rest, then the extensions' from
+`TRANSMISSION_SLOT` to `DIFFUSE_TRANSMISSION_COLOR_SLOT`) and its base colour, emissive, metallic, roughness and emissive
 strength factors, and a node's properties; a pointer to anything else is a channel of target
 `Unread`, kept and applied to nothing. A required extension not read here (Draco, meshopt) is
 refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`

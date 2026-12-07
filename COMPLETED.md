@@ -104,6 +104,32 @@ a `--shot` for it.
   share a mesh and weigh it apart. Checked against the samples' screenshots: AnimatedMorphCube
   flattens and wedges, MorphPrimitivesTest's default weights raise both primitives, and
   MorphStressTest's bars wave. Framing still uses the rest bounds.
+- **The KHR_materials extensions** (12/06), for "the AnimationPointerUVs example doesn't match
+  the screenshot": its core-texture column already did; the rest was extensions read only by
+  factor (transmission, thickness) or not at all (clearcoat textures, sheen, specular,
+  anisotropy, iridescence, diffuse transmission). A material grew from five texture slots to
+  nineteen, and SDL_GPU binds at most sixteen samplers a stage, so the five core slots keep
+  their units (and their white and flat defaults) and the fourteen extension slots share ten,
+  each naming its own. Every extension's term is behind a flag only a material using it sets,
+  which is what keeps DamagedHelmet's frame byte for byte the old one; ABeautifulGame's moved
+  by one channel value in one pixel, the refraction's code reshaped around the thickness
+  texture. Found on the way: a volume's attenuation distance is in the world's units while
+  the viewer scales the world down to fit, so the glass spheres were near white; it is now
+  scaled as the thickness is, and they are the screenshot's teal. Babylon lights by an
+  environment map alone, so its occlusion goes black where ours, under key and fill lights,
+  only darkens — not matched. Metal and Vulkan (lavapipe) draw the same.
+- **Image-based lighting** (12/06), for "the AnisotropyDiscTest doesn't look like the
+  screenshot": its anisotropy was right, but the screenshots are the glTF sample viewer's, lit
+  by an HDR environment, and the discs reflect a room where ours reflected two lights and a
+  gradient. `std.hdr` reads Radiance files; `bindings.gpu3d`'s `environment` takes the panorama,
+  its diffuse light as nine spherical harmonics and its specular as GGX-prefiltered levels; L
+  steps to it after the file's lights. Its sampler cost an extension unit (ten to nine). A
+  1k Poly Haven panorama (CC0, 1.7 MB) is committed as the default rather than fetched: it is
+  what makes the viewer's environment step work out of the box. Under it the discs stretch the
+  room's windows as the screenshot's stretch Pisa's lamps; the frames under the viewer's lights
+  are byte for byte the old ones, on Metal and on Vulkan, where the environment draws the same.
+  The backdrop reads level 0 because level 1 (roughness 0.2) already spreads a bright window
+  over half the room — GGX's long tail, right for a reflection and wrong for a background.
 - **Not read yet**: cameras are passed over; KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

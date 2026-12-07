@@ -134,12 +134,32 @@ pub let no_texture = pure noalloc () -> TextureRef => TextureRef {
   strength: 1.0,
 }
 
-/// A material's texture slots, as [Material.texture_in] and the texture [Target]s number them.
+/// A material's texture slots, as [Material.texture_in] and the texture [Target]s number them:
+/// the core five, then the extensions' ([EXTENSION_SLOTS] of them).
 pub const BASE_COLOR_SLOT: i64 = 0
 pub const METALLIC_ROUGHNESS_SLOT: i64 = 1
 pub const NORMAL_SLOT: i64 = 2
 pub const OCCLUSION_SLOT: i64 = 3
 pub const EMISSIVE_SLOT: i64 = 4
+pub const TRANSMISSION_SLOT: i64 = 5
+pub const THICKNESS_SLOT: i64 = 6
+pub const CLEARCOAT_SLOT: i64 = 7
+pub const CLEARCOAT_ROUGHNESS_SLOT: i64 = 8
+pub const CLEARCOAT_NORMAL_SLOT: i64 = 9
+pub const SHEEN_COLOR_SLOT: i64 = 10
+pub const SHEEN_ROUGHNESS_SLOT: i64 = 11
+pub const SPECULAR_SLOT: i64 = 12
+pub const SPECULAR_COLOR_SLOT: i64 = 13
+pub const ANISOTROPY_SLOT: i64 = 14
+pub const IRIDESCENCE_SLOT: i64 = 15
+pub const IRIDESCENCE_THICKNESS_SLOT: i64 = 16
+pub const DIFFUSE_TRANSMISSION_SLOT: i64 = 17
+pub const DIFFUSE_TRANSMISSION_COLOR_SLOT: i64 = 18
+
+/// How many slots a material has, and how many of them (from [TRANSMISSION_SLOT]) are the
+/// extensions'.
+pub const TEXTURE_SLOTS: i64 = 19
+pub const EXTENSION_SLOTS: i64 = 14
 
 /// A metallic-roughness material, with the extensions a viewer can show cheaply.
 pub struct Material {
@@ -176,6 +196,49 @@ pub struct Material {
   /// `KHR_materials_clearcoat`'s factor and roughness, 0 without it.
   clearcoat: f32,
   clearcoat_roughness: f32,
+  /// `KHR_materials_transmission`'s texture (its red times the factor) and
+  /// `KHR_materials_volume`'s thickness texture (its green times the thickness).
+  transmission_texture: TextureRef,
+  thickness_texture: TextureRef,
+  /// `KHR_materials_clearcoat`'s textures: the factor's (red), the roughness's (green), and the
+  /// coat's own normal map (`strength` its scale).
+  clearcoat_texture: TextureRef,
+  clearcoat_roughness_texture: TextureRef,
+  clearcoat_normal_texture: TextureRef,
+  /// `KHR_materials_sheen`: a velvet-like rim of `sheen_color` (black without it, for none),
+  /// its roughness, and their textures (colour in RGB, roughness in alpha).
+  sheen_color: Vec3,
+  sheen_roughness: f32,
+  sheen_color_texture: TextureRef,
+  sheen_roughness_texture: TextureRef,
+  /// `KHR_materials_specular`: the strength of a dielectric's reflection (1) and its colour
+  /// (white), and their textures (strength in alpha, colour in RGB).
+  specular: f32,
+  specular_color: Vec3,
+  specular_texture: TextureRef,
+  specular_color_texture: TextureRef,
+  /// `KHR_materials_anisotropy`: how far the highlight is stretched (0 for none), the
+  /// direction's rotation from the tangent in radians, and the texture (direction in red and
+  /// green, strength in blue).
+  anisotropy_strength: f32,
+  anisotropy_rotation: f32,
+  anisotropy_texture: TextureRef,
+  /// `KHR_materials_iridescence`: a thin film's strength (0 for none), its index of refraction,
+  /// its thickness in nanometres between `_min` and `_max` as its thickness texture's green
+  /// says (`_max` without one), and the factor's texture (red).
+  iridescence: f32,
+  iridescence_ior: f32,
+  iridescence_thickness_min: f32,
+  iridescence_thickness_max: f32,
+  iridescence_texture: TextureRef,
+  iridescence_thickness_texture: TextureRef,
+  /// `KHR_materials_diffuse_transmission`: how much diffuse light passes through a thin
+  /// surface (0 for none), lit from behind, tinted `diffuse_transmission_color`; their
+  /// textures (the factor in alpha, the colour in RGB).
+  diffuse_transmission: f32,
+  diffuse_transmission_color: Vec3,
+  diffuse_transmission_texture: TextureRef,
+  diffuse_transmission_color_texture: TextureRef,
 }
 
 /// glTF's default material: white, fully metallic and rough, as the specification says.
@@ -202,6 +265,32 @@ pub let default_material = pure () -> Material => Material {
   attenuation_distance: 0.0,
   clearcoat: 0.0,
   clearcoat_roughness: 0.0,
+  transmission_texture: no_texture(),
+  thickness_texture: no_texture(),
+  clearcoat_texture: no_texture(),
+  clearcoat_roughness_texture: no_texture(),
+  clearcoat_normal_texture: no_texture(),
+  sheen_color: Vec3.zero(),
+  sheen_roughness: 0.0,
+  sheen_color_texture: no_texture(),
+  sheen_roughness_texture: no_texture(),
+  specular: 1.0,
+  specular_color: Vec3.splat(1.0),
+  specular_texture: no_texture(),
+  specular_color_texture: no_texture(),
+  anisotropy_strength: 0.0,
+  anisotropy_rotation: 0.0,
+  anisotropy_texture: no_texture(),
+  iridescence: 0.0,
+  iridescence_ior: 1.3,
+  iridescence_thickness_min: 100.0,
+  iridescence_thickness_max: 400.0,
+  iridescence_texture: no_texture(),
+  iridescence_thickness_texture: no_texture(),
+  diffuse_transmission: 0.0,
+  diffuse_transmission_color: Vec3.splat(1.0),
+  diffuse_transmission_texture: no_texture(),
+  diffuse_transmission_color_texture: no_texture(),
 }
 
 impl Material {
@@ -212,6 +301,20 @@ impl Material {
     2 => self.normal_texture,
     3 => self.occlusion_texture,
     4 => self.emissive_texture,
+    5 => self.transmission_texture,
+    6 => self.thickness_texture,
+    7 => self.clearcoat_texture,
+    8 => self.clearcoat_roughness_texture,
+    9 => self.clearcoat_normal_texture,
+    10 => self.sheen_color_texture,
+    11 => self.sheen_roughness_texture,
+    12 => self.specular_texture,
+    13 => self.specular_color_texture,
+    14 => self.anisotropy_texture,
+    15 => self.iridescence_texture,
+    16 => self.iridescence_thickness_texture,
+    17 => self.diffuse_transmission_texture,
+    18 => self.diffuse_transmission_color_texture,
     _ => no_texture(),
   }
 
@@ -224,6 +327,20 @@ impl Material {
       2 => { m.normal_texture = t },
       3 => { m.occlusion_texture = t },
       4 => { m.emissive_texture = t },
+      5 => { m.transmission_texture = t },
+      6 => { m.thickness_texture = t },
+      7 => { m.clearcoat_texture = t },
+      8 => { m.clearcoat_roughness_texture = t },
+      9 => { m.clearcoat_normal_texture = t },
+      10 => { m.sheen_color_texture = t },
+      11 => { m.sheen_roughness_texture = t },
+      12 => { m.specular_texture = t },
+      13 => { m.specular_color_texture = t },
+      14 => { m.anisotropy_texture = t },
+      15 => { m.iridescence_texture = t },
+      16 => { m.iridescence_thickness_texture = t },
+      17 => { m.diffuse_transmission_texture = t },
+      18 => { m.diffuse_transmission_color_texture = t },
       _ => {},
     }
     m

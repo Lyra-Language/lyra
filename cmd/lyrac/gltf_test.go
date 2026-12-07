@@ -20,12 +20,14 @@ import (
 // and a .gltf beside its .bin and a texture named with an escaped space — and each must give
 // the same model: an interleaved, strided vertex view of float positions, normalized u16
 // texture coordinates, u8 joints and normalized u8 weights; normals with a sparse accessor
-// over them; indices of each of the three widths; a material with KHR_texture_transform and
-// KHR_materials_emissive_strength; a node hierarchy of TRS and a matrix; a skin; and a clip
+// over them; indices of each of the three widths; a material with KHR_texture_transform,
+// KHR_materials_emissive_strength and the shading extensions (transmission, volume, clearcoat,
+// sheen, specular, anisotropy, iridescence, diffuse transmission); a node hierarchy of TRS and a matrix; a skin; and a clip
 // with a Linear translation, a Linear rotation (slerped), a Step scale and a CubicSpline
 // translation; a morph target given by a sparse accessor with no view, blended by the mesh's
-// default weight at rest and by a weights channel posed. Every value printed is worked out here by hand. A required extension it does
-// not read, a GLB cut short, and a buffer that is not there are refused, each saying why.
+// default weight at rest and by a weights channel posed. Every value printed is worked out
+// here by hand. A required extension it does not read, a GLB cut short, and a buffer that is
+// not there are refused, each saying why.
 func TestRun_GltfReadsEveryAccessorNodeSkinAndClip(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -109,6 +111,9 @@ let report = (m: Model) -> void => {
   }
   println("alpha ${alpha} ${f(mat.alpha_cutoff)} double ${mat.double_sided} emissive ${vec(mat.emissive)} x ${f(mat.emissive_strength)}")
   println("transmission ${f(mat.transmission)} ior ${f(mat.ior)} thickness ${f(mat.thickness)} attenuation ${vec(mat.attenuation_color)} over ${f(mat.attenuation_distance)}")
+  println("clearcoat ${f(mat.clearcoat)} normal ${mat.clearcoat_normal_texture.texture} x ${f(mat.clearcoat_normal_texture.strength)} sheen ${vec(mat.sheen_color)} ${f(mat.sheen_roughness)} texture ${mat.sheen_color_texture.texture}")
+  println("specular ${f(mat.specular)} ${vec(mat.specular_color)} anisotropy ${f(mat.anisotropy_strength)} ${f(mat.anisotropy_rotation)} texture ${mat.anisotropy_texture.texture} set ${mat.anisotropy_texture.uv_set}")
+  println("iridescence ${f(mat.iridescence)} ${f(mat.iridescence_ior)} ${f(mat.iridescence_thickness_min)} to ${f(mat.iridescence_thickness_max)} diffuse transmission ${f(mat.diffuse_transmission)} ${vec(mat.diffuse_transmission_color)}")
   let t = mat.base_color_texture
   println("texture ${t.texture} set ${t.uv_set} offset ${f(t.offset_x)} ${f(t.offset_y)} rotation ${f(t.rotation)} scale ${f(t.scale_x)} ${f(t.scale_y)}")
   let s = m.samplers[m.textures[0].sampler]
@@ -231,6 +236,10 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"base 0.500 0.250 1.000 0.750 metallic 0.200 roughness 0.600",
 		"alpha mask 0.300 double true emissive (1.000 0.500 0.000) x 4.000",
 		"transmission 0.500 ior 1.400 thickness 0.300 attenuation (0.500 0.600 0.700) over 2.000",
+		"clearcoat 0.300 normal 0 x 2.000 sheen (0.100 0.200 0.300) 0.400 texture 0",
+		"specular 0.500 (0.900 0.800 0.700) anisotropy 0.600 0.700 texture 0 set 1",
+		// The film's least thickness its default, 100 nm.
+		"iridescence 0.800 1.600 100.000 to 500.000 diffuse transmission 0.250 (0.500 1.000 0.500)",
 		"texture 0 set 0 offset 0.100 0.200 rotation 0.500 scale 2.000 3.000",
 		"sampler 9728 9987 33071 33648",
 		"image image/png 12 bytes",
@@ -250,18 +259,20 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		// The mesh's default weight, a quarter of the offset.
 		"rest weights 0.250 vertex 3 (1.000 1.000 0.500)",
 		"bounds (1.000 1.000 0.000) to (2.000 3.000 3.000)",
-		"clip walk 10 channels over 2.000",
+		"clip walk 11 channels over 2.000",
 		"channel node 1 material -1 linear translation 3 keys 9 values",
 		"channel node 3 material -1 linear rotation 3 keys 12 values",
 		"channel node 1 material -1 step scale 3 keys 9 values",
 		"channel node 3 material -1 cubic translation 3 keys 27 values",
-		// KHR_animation_pointer: a texture slot's transform, a factor, and a pointer to a
-		// texture not drawn, kept unread; a node's property through a pointer.
+		// KHR_animation_pointer: a texture slot's transform, a factor, an extension's texture
+		// (the sheen colour's, slot 10); a node's property through a pointer.
 		"channel node -1 material 0 linear offset 0 3 keys 6 values",
 		"channel node -1 material 0 linear base 3 keys 12 values",
 		"channel node -1 material 0 linear rotation 4 3 keys 3 values",
-		"channel node -1 material -1 linear unread 3 keys 6 values",
+		"channel node -1 material 0 linear offset 10 3 keys 6 values",
 		"channel node 3 material -1 step scale 3 keys 9 values",
+		// A pointer to a property not read, kept unread.
+		"channel node -1 material -1 linear unread 3 keys 6 values",
 		"channel node 0 material -1 linear weights 3 keys 3 values",
 		// t 0.5: translation halfway from (1,0,0) to (3,0,0); rotation halfway to 90° about z
 		// (45°); scale still key 0's; the spline's x by Hermite.
@@ -504,6 +515,24 @@ func gltfFixture() ([]byte, map[string]any) {
 				"KHR_materials_volume": map[string]any{
 					"thicknessFactor": 0.3, "attenuationColor": []any{0.5, 0.6, 0.7}, "attenuationDistance": 2,
 				},
+				"KHR_materials_clearcoat": map[string]any{
+					"clearcoatFactor": 0.3, "clearcoatNormalTexture": map[string]any{"index": 0, "scale": 2},
+				},
+				"KHR_materials_sheen": map[string]any{
+					"sheenColorFactor": []any{0.1, 0.2, 0.3}, "sheenRoughnessFactor": 0.4,
+					"sheenColorTexture": map[string]any{"index": 0},
+				},
+				"KHR_materials_specular": map[string]any{"specularFactor": 0.5, "specularColorFactor": []any{0.9, 0.8, 0.7}},
+				"KHR_materials_anisotropy": map[string]any{
+					"anisotropyStrength": 0.6, "anisotropyRotation": 0.7,
+					"anisotropyTexture": map[string]any{"index": 0, "texCoord": 1},
+				},
+				"KHR_materials_iridescence": map[string]any{
+					"iridescenceFactor": 0.8, "iridescenceIor": 1.6, "iridescenceThicknessMaximum": 500,
+				},
+				"KHR_materials_diffuse_transmission": map[string]any{
+					"diffuseTransmissionFactor": 0.25, "diffuseTransmissionColorFactor": []any{0.5, 1, 0.5},
+				},
 			},
 		}},
 		"textures": []any{map[string]any{"source": 0, "sampler": 0}},
@@ -530,6 +559,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				pointer(6, "/materials/0/emissiveTexture/extensions/KHR_texture_transform/rotation"),
 				pointer(4, "/materials/0/extensions/KHR_materials_sheen/sheenColorTexture/extensions/KHR_texture_transform/offset"),
 				pointer(2, "/nodes/3/scale"),
+				pointer(4, "/materials/0/extensions/KHR_materials_dispersion/dispersion"),
 				map[string]any{"sampler": 6, "target": map[string]any{"node": 0, "path": "weights"}},
 			},
 		}},
@@ -580,7 +610,8 @@ func makeGLB(doc, bin []byte) []byte {
 
 // examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
 // clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
-// view: the reference's background at the corners, the model in the middle. Skipped where SDL
+// view: the reference's background at the corners, the model in the middle; and lit by an
+// environment map, which is drawn behind it. Skipped where SDL
 // finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
 func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	t.Parallel()
@@ -682,5 +713,45 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	}
 	if before, after := middleX(frame), middleX(movedFrame); after < 0 || before-after < 200 {
 		t.Errorf("moving the camera right moved the model's middle from x %.0f to %.0f, not 200 or more left", before, after)
+	}
+	// Lit by an environment (`--env-lit`) — a 16 × 8 panorama, blue above the horizon and red
+	// below — the environment is drawn behind the model: the top corners look up into the blue,
+	// the bottom ones down into the red, and neither is the background.
+	env := filepath.Join(dir, "env.hdr")
+	hdr := []byte("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n")
+	for y := range 8 {
+		for range 16 {
+			if y < 4 {
+				hdr = append(hdr, 40, 80, 200, 128)
+			} else {
+				hdr = append(hdr, 180, 30, 20, 128)
+			}
+		}
+	}
+	if err := os.WriteFile(env, hdr, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lit := filepath.Join(dir, "lit.png")
+	if printed, err := command(t, bin, "--shot", lit, model, "--env-lit", "--env", env).CombinedOutput(); err != nil {
+		t.Fatalf("--shot --env-lit: %v\n%s", err, printed)
+	}
+	h, err := os.Open(lit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	litFrame, err := png.Decode(h)
+	if err != nil {
+		t.Fatalf("the environment-lit shot is not a PNG: %v", err)
+	}
+	for _, p := range [][2]int{{0, 0}, {799, 0}} {
+		if c := rgbAt(litFrame, p[0], p[1]); c[2] <= c[0]+40 {
+			t.Errorf("the top corner %v is %v, not the environment's blue", p, c)
+		}
+	}
+	for _, p := range [][2]int{{0, 599}, {799, 599}} {
+		if c := rgbAt(litFrame, p[0], p[1]); c[0] <= c[2]+40 {
+			t.Errorf("the bottom corner %v is %v, not the environment's red", p, c)
+		}
 	}
 }

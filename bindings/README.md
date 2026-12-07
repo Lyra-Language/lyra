@@ -760,11 +760,22 @@ ones (glTF's `BLEND`) furthest first with depth not written.
 - **The lighting is `examples/raylib/gltf_viewer.lyra`'s**, ported to `shaders/mesh.frag`: a
   key and a fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens,
   normal maps by a per-pixel tangent frame, emission, clearcoat, luminance tone mapping. The viewer's `--shot` and the reference's draw the same frame
-  (COMPLETED.md 12/04). **Or a file's own lights alone**: `draw_model`'s `own_lights` passes
+  (COMPLETED.md 12/04). **Or a file's own lights alone**: `draw_model`'s `FileLights` passes
   `KHR_lights_punctual`'s placed lights (`LIGHT_FLOATS`, at most `MAX_LIGHTS`) as `mesh.frag`'s
   second uniform block, falling off as the glTF sample viewer has them, a point or spot light's
   intensity and range scaled with the framing's scale so it is as bright where it shines.
-- **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
+- **Or an environment map** (`EnvironmentLight`, with the file's lights): image-based lighting,
+  as the glTF sample viewer lights the screenshots the samples carry. `environment(g, w, h, rgb)`
+  takes an equirectangular panorama of linear floats (`std.hdr` reads one; the viewer's default
+  is `examples/gpu3d/environment.hdr`, Poly Haven's Artist Workshop, CC0), works out its nine
+  spherical harmonics on the CPU — the diffuse light, cosine-convolved, in `Lights.sh` — and
+  prefilters it on the GPU (`env.vert`, `prefilter.frag`: GGX importance sampling, each sample
+  read at the source's mip for its solid angle) into six half-float levels, roughness 0 to 1,
+  `mesh.frag`'s specular reading the level for its roughness. `environment.glsl` holds the
+  mapping all three share. A frame lit by it first draws it behind the model (`sky.frag`) from
+  level 0: a blurrier level spreads a bright window across the room, GGX's tail. The
+  extensions' ambient terms read it through `ambient_light`/`glossy_light`, so they light by it
+  too; the viewer's own lighting is byte for byte what it was.- **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
   glTF sample viewer and three.js do it, in screen space: at the first `TRANSMIT` draw the frame
   ends its pass, copies what the opaque draws made into `behind` (mipmapped), and goes on over
   it, loading colour and depth. A transmissive surface sends the view ray into the volume,
@@ -772,7 +783,19 @@ ones (glTF's `BLEND`) furthest first with depth not written.
   and samples `behind` where it leaves on the screen, blurrier the rougher the surface, tinted
   by the base colour and Beer's law. A frame with no transmissive draw is one pass, as before.
   What it cannot show: one transmissive surface through another (each sees only the opaque
-  draws), and the thickness texture, which is not read.
+  draws). The transmission and thickness textures multiply their factors, and the volume's
+  attenuation distance is scaled with the framing, as its thickness is.
+- **The `KHR_materials` extensions shade** as the glTF sample viewer has them: `_specular` (and
+  `_ior`'s F0) with F90 below 1, `_sheen`'s Charlie lobe over the rest, `_anisotropy`'s
+  stretched GGX (and a bent reflection), `_iridescence`'s thin-film Fresnel (Belcour), and
+  `_diffuse_transmission`'s Lambertian lobe lit from behind; `_clearcoat`'s textures and normal
+  map. Each is a flag (`SPECULAR` and on) a material sets only where it needs it, and
+  `mesh.frag` shades a material without them through its old code — so the frames compared
+  against the raylib reference do not move. **Fourteen extension slots share nine units**:
+  `draw_model` binds each distinct texture a draw's extension slots use to one of `UNITS`
+  samplers (after the five core slots, before the refraction's copy and the environment:
+  SDL_GPU's sixteen), and
+  each slot names its unit, -1 for none.
 - **Its shaders are compiled by `tools/shaders.sh`** with `bindings/gpu`'s, into its own
   `shaders.h` (§ `bindings/gpu/`): the script compiles every `bindings/*/shaders/`, and
   `TestShaders_HeaderIsCurrent` checks each.

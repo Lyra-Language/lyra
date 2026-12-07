@@ -20,6 +20,10 @@ int64_t lyra_gpu3d_texture(void *g, int64_t w, int64_t h, const uint8_t *rgba, i
   return -1;
 }
 bool lyra_gpu3d_release_texture(void *g, int64_t id) { (void)g; (void)id; return false; }
+bool lyra_gpu3d_environment(void *g, const float *rgb, int64_t w, int64_t h) {
+  (void)g; (void)rgb; (void)w; (void)h;
+  return false;
+}
 bool lyra_gpu3d_frame(void *g, const float *clear, const float *camera, const float *lights, const float *draws,
                       const int64_t *ints, int64_t count, const float *joints, int64_t joint_count) {
   (void)g; (void)clear; (void)camera; (void)lights; (void)draws; (void)ints; (void)count; (void)joints; (void)joint_count;

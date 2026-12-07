@@ -5,7 +5,8 @@
 // to draw them, opaque first and see-through after.
 //
 // A frame draws into a multisampled target with a depth buffer, resolves it into `scene`, and
-// copies that to the swapchain (and back to the CPU while frames are kept, for a test).
+// copies that to the swapchain (and back to the CPU while frames are kept, for a test). A frame
+// lit by an environment map (`lyra_gpu3d_environment`) draws it behind the model first.
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdbool.h>
@@ -15,15 +16,24 @@
 
 #include "shaders.h"
 
+static const float PI_F = 3.14159265f;
+
 // What one vertex holds: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4.
 enum { VERTEX_FLOATS = 22 };
-// One draw's floats: model matrix 16, normal matrix 16, material 64 (mesh.frag's block but the eye).
-enum { DRAW_FLOATS = 96, MATERIAL_FLOATS = 64, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
-// One draw's integers: mesh, five textures (-1 for the default), flags, first joint.
-enum { DRAW_INTS = 8 };
+// One draw's floats: model matrix 16, normal matrix 16, material 196 (mesh.frag's block but the eye).
+enum { DRAW_FLOATS = 228, MATERIAL_FLOATS = 196, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
+// mesh.frag's `Lights`: the file's lights as the Lyra side gives them, then the environment's
+// nine spherical harmonics (a vec4 each).
+enum { SH_FLOATS = 36, LIGHT_BLOCK = LIGHT_FLOATS + SH_FLOATS };
+// The levels an environment is prefiltered into: level k for roughness k / (ENV_LEVELS - 1).
+enum { ENV_LEVELS = 6 };
+// One draw's integers: mesh, five textures (-1 for the default), flags, first joint, and the
+// textures of the extensions' units (-1 for none).
+enum { DRAW_INTS = 17, DRAW_UNITS = 8 };
 enum { FLAG_BLEND = 1, FLAG_DOUBLE_SIDED = 2, FLAG_SKINNED = 8, FLAG_TRANSMIT = 16 };
-// The material's own textures, then the copy of the frame a transmissive draw refracts.
-enum { SLOTS = 5, SAMPLERS = 6 };
+// The material's own textures, the extensions' units, the copy of the frame a transmissive draw
+// refracts, and the environment: SDL_GPU's sixteen samplers a stage, all of them.
+enum { SLOTS = 5, UNITS = 9, SAMPLERS = 16 };
 // A material float: its flags (mesh.frag's `extra.w`), to which a transmissive draw adds 4; its
 // thickness, which the draw's scale multiplies.
 enum { MATERIAL_FLAGS = 55, MATERIAL_THICKNESS = 56 };
@@ -68,6 +78,13 @@ typedef struct LyraGpu3d {
     SDL_GPUTexture *behind;
     Uint32 behind_levels;
     SDL_GPUSampler *clamped;
+    // The environment map, prefiltered (NULL until one is given), its sampler (round in
+    // longitude, clamped at the poles), its spherical harmonics, and the pass drawing it behind.
+    SDL_GPUTexture *env;
+    SDL_GPUSampler *env_sampler;
+    Uint32 env_levels;
+    float sh[SH_FLOATS];
+    SDL_GPUGraphicsPipeline *sky;
     int width, height;
     bool keep;
     uint32_t *kept;
@@ -150,6 +167,30 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
         },
     };
     return SDL_CreateGPUGraphicsPipeline(g->device, &info);
+}
+
+// A pipeline drawing one triangle over the whole target (env.vert), into `format` at `samples`,
+// depth neither tested nor written where the pass has a depth target.
+static SDL_GPUGraphicsPipeline *fullscreen_pipeline(LyraGpu3d *g, SDL_GPUShader *fs, SDL_GPUTextureFormat format,
+                                                    SDL_GPUSampleCount samples, bool depth) {
+    SDL_GPUShader *vs = shader(g, &env_vert, SDL_GPU_SHADERSTAGE_VERTEX);
+    if (!vs) return NULL;
+    SDL_GPUColorTargetDescription target = { .format = format };
+    SDL_GPUGraphicsPipelineCreateInfo info = {
+        .vertex_shader = vs,
+        .fragment_shader = fs,
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = { .fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE },
+        .multisample_state = { .sample_count = samples },
+        .depth_stencil_state = { .compare_op = SDL_GPU_COMPAREOP_ALWAYS },
+        .target_info = {
+            .color_target_descriptions = &target, .num_color_targets = 1,
+            .depth_stencil_format = g->depth_format, .has_depth_stencil_target = depth,
+        },
+    };
+    SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(g->device, &info);
+    SDL_ReleaseGPUShader(g->device, vs);
+    return p;
 }
 
 // `bytes` into `buffer` through a transfer buffer, in a command buffer of its own.
@@ -288,6 +329,12 @@ LyraGpu3d *lyra_gpu3d_create(SDL_Window *window) {
     g->plain = sampler_for(g, 0, 0, 10497, 10497);
     // Linear between mip levels, clamped at the frame's edges.
     g->clamped = sampler_for(g, 9729, 9987, 33071, 33071);
+    g->env_sampler = sampler_for(g, 9729, 9987, 10497, 33071);
+    SDL_GPUShader *sky = shader(g, &sky_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    if (sky) {
+        g->sky = fullscreen_pipeline(g, sky, g->format, g->samples, true);
+        SDL_ReleaseGPUShader(device, sky);
+    }
     return g;
 }
 
@@ -312,6 +359,8 @@ void lyra_gpu3d_destroy(LyraGpu3d *g) {
     for (int i = 0; i < g->sampler_count; i++) SDL_ReleaseGPUSampler(g->device, g->samplers[i].sampler);
     if (g->white) SDL_ReleaseGPUTexture(g->device, g->white);
     if (g->flat) SDL_ReleaseGPUTexture(g->device, g->flat);
+    if (g->env) SDL_ReleaseGPUTexture(g->device, g->env);
+    if (g->sky) SDL_ReleaseGPUGraphicsPipeline(g->device, g->sky);
     if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
     for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(g->device, g->pipelines[i]);
     SDL_ReleaseWindowFromGPUDevice(g->device, g->window);
@@ -411,6 +460,136 @@ bool lyra_gpu3d_release_texture(LyraGpu3d *g, int64_t id) {
     return true;
 }
 
+// `f` as a half float (IEEE 754 binary16), rounded to nearest, too large a value the largest.
+static uint16_t half_of(float f) {
+    uint32_t x;
+    memcpy(&x, &f, 4);
+    uint32_t sign = (x >> 16) & 0x8000;
+    int32_t e = (int32_t)((x >> 23) & 0xff) - 127 + 15;
+    uint32_t mant = x & 0x7fffff;
+    if (e >= 31) return (uint16_t)(sign | 0x7bff);
+    if (e <= 0) {
+        if (e < -10) return (uint16_t)sign;
+        mant |= 0x800000;
+        uint32_t shift = (uint32_t)(14 - e);
+        return (uint16_t)(sign | ((mant + (1u << (shift - 1))) >> shift));
+    }
+    uint32_t h = sign | ((uint32_t)e << 10) | (mant >> 13);
+    if (mant & 0x1000) h++;
+    return (uint16_t)h;
+}
+
+// The equirectangular mapping's direction at pixel (x, y) of a `w` × `h` image — environment.glsl's
+// `direction_of` at the pixel's middle — and the solid angle the pixel covers.
+static float pixel_direction(int x, int y, int w, int h, float d[3]) {
+    float phi = (((float)x + 0.5f) / (float)w - 0.5f) * 2.0f * PI_F;
+    float theta = ((float)y + 0.5f) / (float)h * PI_F;
+    d[0] = sinf(theta) * sinf(phi);
+    d[1] = cosf(theta);
+    d[2] = -sinf(theta) * cosf(phi);
+    return (2.0f * PI_F / (float)w) * (PI_F / (float)h) * sinf(theta);
+}
+
+// The environment's nine spherical harmonics, convolved with the cosine and divided by pi (the
+// lobes' factors 1, 2/3 and 1/4), into `sh` as mesh.frag's `Lights.sh` reads them.
+static void spherical_harmonics(const float *rgb, int w, int h, float sh[SH_FLOATS]) {
+    double sum[9][3] = { { 0 } };
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float d[3];
+            double area = pixel_direction(x, y, w, h, d);
+            double b[9] = {
+                0.282095, 0.488603 * d[1], 0.488603 * d[2], 0.488603 * d[0],
+                1.092548 * d[0] * d[1], 1.092548 * d[1] * d[2], 0.315392 * (3.0 * d[2] * d[2] - 1.0),
+                1.092548 * d[0] * d[2], 0.546274 * (d[0] * d[0] - d[1] * d[1]),
+            };
+            const float *c = rgb + ((size_t)y * (size_t)w + (size_t)x) * 3;
+            for (int k = 0; k < 9; k++)
+                for (int ch = 0; ch < 3; ch++) sum[k][ch] += c[ch] * b[k] * area;
+        }
+    const double lobe[9] = { 1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25 };
+    for (int k = 0; k < 9; k++) {
+        for (int ch = 0; ch < 3; ch++) sh[k * 4 + ch] = (float)(sum[k][ch] * lobe[k]);
+        sh[k * 4 + 3] = 0.0f;
+    }
+}
+
+// An environment map lighting the frames from now on: `rgb` (`w` × `h`, three linear floats a
+// pixel, equirectangular as environment.glsl maps it) uploaded as half floats, mipmapped, and
+// prefiltered by prefilter.frag into ENV_LEVELS levels, roughness 0 to 1; its spherical
+// harmonics worked out for the diffuse light. False where it could not be made.
+bool lyra_gpu3d_environment(LyraGpu3d *g, const float *rgb, int64_t w, int64_t h) {
+    if (w < 2 || h < 2 || w > 16384 || h > 16384) return false;
+    Uint32 source_levels = 1;
+    for (int64_t side = w > h ? w : h; side > 1; side /= 2) source_levels++;
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    SDL_GPUTextureCreateInfo sinfo = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = format,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = source_levels,
+    };
+    SDL_GPUTexture *source = SDL_CreateGPUTexture(g->device, &sinfo);
+    SDL_GPUTextureCreateInfo einfo = sinfo;
+    einfo.num_levels = ENV_LEVELS < source_levels ? ENV_LEVELS : source_levels;
+    SDL_GPUTexture *env = SDL_CreateGPUTexture(g->device, &einfo);
+    SDL_GPUShader *fs = shader(g, &prefilter_frag, SDL_GPU_SHADERSTAGE_FRAGMENT);
+    SDL_GPUGraphicsPipeline *prefilter = fs ? fullscreen_pipeline(g, fs, format, SDL_GPU_SAMPLECOUNT_1, false) : NULL;
+    if (fs) SDL_ReleaseGPUShader(g->device, fs);
+    Uint32 size = (Uint32)(w * h * 8);
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size };
+    SDL_GPUTransferBuffer *tb = source && env && prefilter ? SDL_CreateGPUTransferBuffer(g->device, &tinfo) : NULL;
+    if (!tb) {
+        SDL_Log("gpu3d: no environment: %s", SDL_GetError());
+        if (source) SDL_ReleaseGPUTexture(g->device, source);
+        if (env) SDL_ReleaseGPUTexture(g->device, env);
+        if (prefilter) SDL_ReleaseGPUGraphicsPipeline(g->device, prefilter);
+        return false;
+    }
+    uint16_t *halves = SDL_MapGPUTransferBuffer(g->device, tb, false);
+    for (int64_t i = 0; i < w * h; i++) {
+        for (int c = 0; c < 3; c++) halves[i * 4 + c] = half_of(rgb[i * 3 + c]);
+        halves[i * 4 + 3] = 0x3c00;
+    }
+    SDL_UnmapGPUTransferBuffer(g->device, tb);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src = { .transfer_buffer = tb, .pixels_per_row = (Uint32)w };
+    SDL_GPUTextureRegion dst = { .texture = source, .w = (Uint32)w, .h = (Uint32)h, .d = 1 };
+    SDL_UploadToGPUTexture(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_GenerateMipmapsForGPUTexture(cmd, source);
+    for (Uint32 level = 0; level < einfo.num_levels; level++) {
+        SDL_GPUColorTargetInfo color = {
+            .texture = env, .mip_level = level,
+            .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE,
+        };
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, NULL);
+        Uint32 lw = (Uint32)w >> level, lh = (Uint32)h >> level;
+        SDL_GPUViewport view = { 0, 0, (float)(lw ? lw : 1), (float)(lh ? lh : 1), 0.0f, 1.0f };
+        SDL_SetGPUViewport(pass, &view);
+        SDL_BindGPUGraphicsPipeline(pass, prefilter);
+        float info[4] = { (float)level / (float)(einfo.num_levels - 1), (float)w, (float)h, 0.0f };
+        SDL_PushGPUFragmentUniformData(cmd, 0, info, sizeof info);
+        SDL_GPUTextureSamplerBinding b = { source, g->env_sampler };
+        SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (fence) {
+        SDL_WaitForGPUFences(g->device, true, &fence, 1);
+        SDL_ReleaseGPUFence(g->device, fence);
+    }
+    SDL_ReleaseGPUTransferBuffer(g->device, tb);
+    SDL_ReleaseGPUTexture(g->device, source);
+    SDL_ReleaseGPUGraphicsPipeline(g->device, prefilter);
+    if (g->env) SDL_ReleaseGPUTexture(g->device, g->env);
+    g->env = env;
+    g->env_levels = einfo.num_levels;
+    spherical_harmonics(rgb, (int)w, (int)h, g->sh);
+    return true;
+}
+
 static SDL_GPUTexture *target(LyraGpu3d *g, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage,
                               SDL_GPUSampleCount samples) {
     SDL_GPUTextureCreateInfo info = {
@@ -455,7 +634,8 @@ static bool ensure_joints(LyraGpu3d *g, Uint32 bytes) {
 }
 
 // A frame: cleared to `clear` (RGBA, 0–1), the camera `camera` (view 16, projection 16, eye 3),
-// the file's lights `lights` (LIGHT_FLOATS, mesh.frag's `Lights`; NULL for the viewer's own),
+// the file's lights `lights` (LIGHT_FLOATS, mesh.frag's `Lights` but its harmonics; NULL for the
+// viewer's own; its third float 1 to light by the environment, where one was given),
 // `count` draws (DRAW_FLOATS and DRAW_INTS each) with `joints` (16 floats each) for the skinned
 // ones, drawn in order, shown. False when nothing could be drawn (the window hidden).
 bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, const float *lights,
@@ -507,8 +687,14 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = transmits ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE,
         .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
     };
-    // The file's lights, the same for every draw; none (and the viewer's own) when not given.
-    float none[LIGHT_FLOATS] = { 0 };
+    // The file's lights, the same for every draw; none (and the viewer's own) when not given;
+    // the environment's levels and harmonics after them, where it lights the frame.
+    float light_block[LIGHT_BLOCK] = { 0 };
+    if (lights) memcpy(light_block, lights, LIGHT_FLOATS * sizeof(float));
+    bool env_lit = g->env && light_block[2] > 0.5f;
+    light_block[2] = env_lit ? 1.0f : 0.0f;
+    light_block[3] = env_lit ? (float)g->env_levels : 0.0f;
+    if (env_lit) memcpy(light_block + LIGHT_FLOATS, g->sh, sizeof g->sh);
     // mesh.frag's `Frame`: the projection times the view, to find where a refracted ray leaves
     // on the screen; the frame's size and `behind`'s levels.
     float frame_info[20];
@@ -524,9 +710,25 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
     frame_info[19] = 0.0f;
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
     SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
-    SDL_PushGPUFragmentUniformData(cmd, 1, lights ? lights : none, LIGHT_FLOATS * sizeof(float));
+    SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
     SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
     SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+    if (env_lit && g->sky) {
+        // The environment behind: each pixel's direction through the inverse of the view's
+        // rotation and the projection's scales, from level 0 (a level down, GGX's long tail
+        // spreads a bright window across the room).
+        float sky[20];
+        memcpy(sky, camera, 16 * sizeof(float));
+        sky[16] = 1.0f / camera[16];
+        sky[17] = 1.0f / camera[21];
+        sky[18] = 0.0f;
+        sky[19] = 0.0f;
+        SDL_BindGPUGraphicsPipeline(pass, g->sky);
+        SDL_PushGPUFragmentUniformData(cmd, 0, sky, sizeof sky);
+        SDL_GPUTextureSamplerBinding b = { g->env, g->env_sampler };
+        SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    }
     int bound = -1;
     bool copied = false;
     for (int64_t k = 0; k < count; k++) {
@@ -552,7 +754,7 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
             depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
             pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
             SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
-            SDL_PushGPUFragmentUniformData(cmd, 1, lights ? lights : none, LIGHT_FLOATS * sizeof(float));
+            SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
             SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
             SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
             bound = -1;
@@ -593,7 +795,16 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
                 bindings[s] = (SDL_GPUTextureSamplerBinding){ s == 2 ? g->flat : g->white, g->plain };
             }
         }
-        bindings[SLOTS] = (SDL_GPUTextureSamplerBinding){ refracts ? g->behind : g->white, g->clamped };
+        for (int u = 0; u < UNITS; u++) {
+            int64_t t = n[DRAW_UNITS + u];
+            if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
+                bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
+            } else {
+                bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->white, g->plain };
+            }
+        }
+        bindings[SLOTS + UNITS] = (SDL_GPUTextureSamplerBinding){ refracts ? g->behind : g->white, g->clamped };
+        bindings[SLOTS + UNITS + 1] = (SDL_GPUTextureSamplerBinding){ env_lit ? g->env : g->white, g->env_sampler };
         SDL_BindGPUFragmentSamplers(pass, 0, bindings, SAMPLERS);
         SDL_GPUBufferBinding vb = { .buffer = mesh->vertices };
         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);

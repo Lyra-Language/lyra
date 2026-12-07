@@ -1,0 +1,153 @@
+module std.hdr
+//! Radiance HDR images (`.hdr`, `.pic`): [read_hdr] gives an image's size and its pixels as
+//! linear RGB floats — what an environment map lighting a 3D scene is kept in.
+//!
+//! ```
+//! import std.io.{ read_bytes }
+//! import std.hdr.{ read_hdr }
+//!
+//! let image = read_hdr(read_bytes("studio.hdr").unwrap_or([]))?
+//! let red = image.rgb[(y * image.width + x) * 3]
+//! ```
+//!
+//! **What is read**: the RGBE format (`FORMAT=32-bit_rle_rgbe`, or none named), its rows top to
+//! bottom and left to right (`-Y height +X width`, what every tool writes), each row flat or
+//! run-length encoded as the format's newer scheme has it — a channel at a time. A pixel is
+//! its mantissas times 2 to its exponent less 136, as Radiance's own reader has it (and
+//! stb_image's), an exponent of 0 black. **Refused, with a message naming it**: XYZE pixels,
+//! another orientation, the older run-length scheme, and anything malformed — a missing
+//! header, a row whose runs overflow it, pixels past the end of the file.
+
+/// A decoded image.
+pub struct Hdr {
+  /// Its width in pixels.
+  width: i64,
+  /// Its height in pixels.
+  height: i64,
+  /// Three floats a pixel — red, green, blue, linear — rows top to bottom.
+  rgb: []f32,
+}
+
+/// The image a Radiance HDR file's bytes hold, or what is wrong with them.
+pub let read_hdr = pure (bytes: []u8) -> Result<Hdr, string> => {
+  var pos = 0
+  var first = true
+  var format = ""
+  // The header: lines up to an empty one, the first naming the format.
+  loop {
+    let (line, next) = match line_at(bytes, pos) {
+      Some(l) => l,
+      None => return Err("not a Radiance HDR file: its header never ends"),
+    }
+    pos = next
+    if first {
+      if !line.starts_with("#?") { return Err("not a Radiance HDR file: no #? line") }
+      first = false
+    } else if line == "" {
+      break
+    } else if line.starts_with("FORMAT=") {
+      format = line.slice(7, line.len())
+    }
+  }
+  if format != "" && format != "32-bit_rle_rgbe" {
+    return Err("its pixels are ${format}, not 32-bit_rle_rgbe")
+  }
+  let (size, after) = match line_at(bytes, pos) {
+    Some(l) => l,
+    None => return Err("no resolution line"),
+  }
+  pos = after
+  let parts = size.trim().split(" ").filter((p) => p != "")
+  if parts.len() != 4 || parts[0] != "-Y" || parts[2] != "+X" {
+    return Err("its rows run \"${size}\": only -Y height +X width is read")
+  }
+  let height = parts[1].parse_i64().unwrap_or(0)
+  let width = parts[3].parse_i64().unwrap_or(0)
+  if width <= 0 || height <= 0 { return Err("its size \"${size}\" is not two numbers") }
+  let scale = exponent_scales()
+  var rgb: []f32 = [0.0; width * height * 3]
+  var row: []u8 = [0; width * 4]
+  for y in 0..<height {
+    pos = match read_row(bytes, pos, width, row) {
+      Ok(p) => p,
+      Err(why) => return Err("row ${y}: ${why}"),
+    }
+    for x in 0..<width {
+      let e = i64(row[x * 4 + 3])
+      if e == 0 { continue }
+      let s = scale[e]
+      let o = (y * width + x) * 3
+      rgb[o] = f32(row[x * 4]) * s
+      rgb[o + 1] = f32(row[x * 4 + 1]) * s
+      rgb[o + 2] = f32(row[x * 4 + 2]) * s
+    }
+  }
+  Ok(Hdr { width: width, height: height, rgb: rgb })
+}
+
+/// The line starting at `pos`, without its newline, and where the next starts.
+let line_at = pure (bytes: []u8, pos: i64) -> Maybe<(string, i64)> => {
+  var end = pos
+  while end < bytes.len() && bytes[end] != 10 { end += 1 }
+  if end >= bytes.len() { return None }
+  Some((bytes.slice(pos, end).decode_utf8(), end + 1))
+}
+
+/// 2 to the power of each exponent less 136: a mantissa byte's scale.
+let exponent_scales = pure () -> []f32 => {
+  var out: []f32 = [0.0; 256]
+  var s: f64 = 1.0
+  for _ in 0..<136 { s = s / 2.0 }
+  for e in 0..<256 {
+    out[e] = f32(s)
+    s = s * 2.0
+  }
+  out
+}
+
+/// One row of `width` pixels from `pos` into `row` (four bytes a pixel, R G B E), flat or
+/// run-length encoded; where the next row starts.
+let read_row = (
+  bytes: []u8,
+  pos: i64,
+  width: i64,
+  row: mut []u8
+) -> Result<i64, string> => {
+  if pos + 4 > bytes.len() { return Err("past the end of the file") }
+  let encoded = width >= 8 && width < 32768 && bytes[pos] == 2 && bytes[pos + 1] == 2 &&
+    (i64(bytes[pos + 2]) << 8 | i64(bytes[pos + 3])) == width
+  if !encoded {
+    if bytes[pos] == 1 && bytes[pos + 1] == 1 && bytes[pos + 2] == 1 {
+      return Err("the older run-length scheme is not read")
+    }
+    if pos + width * 4 > bytes.len() { return Err("past the end of the file") }
+    for i in 0..<width * 4 { row[i] = bytes[pos + i] }
+    return Ok(pos + width * 4)
+  }
+  // A channel at a time: a count over 128 a run of its next byte, else that many bytes.
+  var p = pos + 4
+  for c in 0..<4 {
+    var x = 0
+    while x < width {
+      if p >= bytes.len() { return Err("past the end of the file") }
+      let count = i64(bytes[p])
+      p += 1
+      if count > 128 {
+        let run = count - 128
+        if x + run > width || p >= bytes.len() { return Err("a run overflows the row") }
+        let value = bytes[p]
+        p += 1
+        for k in 0..<run { row[(x + k) * 4 + c] = value }
+        x += run
+      } else {
+        if count == 0 || x + count > width || p + count > bytes.len() {
+          return Err("a run overflows the row")
+        }
+        for k in 0..<count { row[(x + k) * 4 + c] = bytes[p + k] }
+        p += count
+        x += count
+      }
+    }
+  }
+  Ok(p)
+}
