@@ -205,3 +205,49 @@ func writeGolden(t *testing.T, path, content string) {
 		t.Fatalf("write golden %s: %v", path, err)
 	}
 }
+
+// skipWithoutSDL3 skips t unless a program linking SDL3 can be built here: pkg-config must
+// know `sdl3`, and a C program calling into SDL3 must link with the flags it gives. Knowing
+// the name is not enough — CI's runner (from 11/26) had pkg-config answer for `sdl3` with no
+// library to link, so every SDL3 test failed at its link instead of skipping. Asked once a
+// test binary; the answer says why it skips.
+func skipWithoutSDL3(t *testing.T) {
+	t.Helper()
+	sdl3Probe.Do(func() { sdl3Missing = probeSDL3() })
+	if sdl3Missing != "" {
+		t.Skip(sdl3Missing)
+	}
+}
+
+var (
+	sdl3Probe   sync.Once
+	sdl3Missing string
+)
+
+// probeSDL3 is why no SDL3 program links here, or "" when one does.
+func probeSDL3() string {
+	flags, err := exec.Command("pkg-config", "--cflags", "--libs", "sdl3").Output()
+	if err != nil {
+		return "no SDL3: pkg-config does not know sdl3"
+	}
+	dir, err := os.MkdirTemp("", "sdl3-probe")
+	if err != nil {
+		return "no SDL3: " + err.Error()
+	}
+	defer os.RemoveAll(dir)
+	src := filepath.Join(dir, "probe.c")
+	body := "extern unsigned int SDL_WasInit(unsigned int);\nint main(void) { return (int)SDL_WasInit(0); }\n"
+	if err := os.WriteFile(src, []byte(body), 0o644); err != nil {
+		return "no SDL3: " + err.Error()
+	}
+	cc := "clang"
+	if _, err := exec.LookPath(cc); err != nil {
+		cc = "cc"
+	}
+	args := append([]string{src, "-o", filepath.Join(dir, "probe")}, strings.Fields(string(flags))...)
+	if out, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
+		return "no SDL3: pkg-config knows sdl3, but a program does not link with it: " +
+			strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	}
+	return ""
+}

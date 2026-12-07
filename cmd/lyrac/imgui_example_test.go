@@ -86,9 +86,7 @@ func TestRun_ImGuiExamplesCheckHeadless(t *testing.T) {
 	if !archiveRunsHere(filepath.Join(root, "build", "lib", "liblyra-imgui.a")) {
 		t.Skip("no build/lib/liblyra-imgui.a built for this platform — run ./build.sh")
 	}
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	for _, name := range []string{"gallery", "components"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

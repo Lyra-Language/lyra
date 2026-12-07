@@ -9,6 +9,26 @@ Newest first.
 
 ## Dated log
 
+### 12/07/26 — CI red since 11/26: an imported `main` ran, and SDL3 that would not link
+
+Two causes, neither in the code under test.
+
+- **An imported module's `main` was the program's entry point.** `ResolveEntryPoint` took the
+  first top-level `main` in the program, and an imported module's statements come before the
+  entry file's — so `std/svg/render.lyra`'s scratch `main` ran in place of
+  `TestRun_SvgBuildsTheTree`'s, printing its own document where the tree was wanted. Silent:
+  nothing warned that two `main`s existed. The driver now records the entry file
+  (`Result.EntryFile`, the last unit) and takes `main` from it alone; a library's `main` is an
+  ordinary private function (`TestExec_ImportedModulesMainIsNotTheEntryPoint`).
+  `TestRun_SvgRendersAFilledAndStrokedRect` is a target for the renderer todo.md § SVG has
+  open, so it skips until then.
+- **SDL3 tests neither skipped nor linked on some runs.** Each guarded on `pkg-config --exists
+  sdl3`, which answered yes on runners where the link then found no `libSDL3` (and on others
+  `lyrac`'s own pkg-config query failed) — the same tests passing one run and failing the
+  next. The 56 guards are one `skipWithoutSDL3`, which links a C program calling `SDL_WasInit`
+  with pkg-config's flags, once a test binary, and skips saying why when it does not; checked
+  against an `sdl3.pc` naming no library.
+
 ### 12/04/26 — A `Seq` beside other comprehension clauses
 
 `[n in ns, i in upto(n) | i]` was refused by name: a sequence had to be a comprehension's only

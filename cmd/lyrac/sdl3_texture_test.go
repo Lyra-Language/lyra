@@ -15,9 +15,7 @@ import (
 // std.game's checks run under too (offscreen still wants OpenGL). Skipped without SDL3.
 func TestRun_SDL3TextureRoundTrip(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.lyra")

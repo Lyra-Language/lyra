@@ -938,6 +938,7 @@ A trait method whose first parameter is not `Self` (`zero: () -> Self`, `from_js
   file (a game's art, named as its `assets` module is) is not the module, and the file is.
 - Compiling one file of a multi-file module brings its siblings.
 - **Declaration order is the reader's.** A function may read a top-level `let` or `var` declared below it, as it may call one: an unannotated binding read before the pass reaches it is checked there and then (`typechecker_on_demand.go`), so the read has the binding's type. Until 10/19 only an annotated binding or a plain literal had one there; anything else read untyped, and ownership — which asks the type — stored a global struct into a construction without a retain.
+- **The entry point is the entry file's `main`.** A `main` in an imported module is an ordinary private function of that module, and never runs on its own: until 12/07 the program's entry was the first top-level `main` the compile met, and imported modules come first, so a library's scratch `main` (`std/svg/render.lyra`'s) ran in place of every importing program's.
 - **`pub` is a top-level modifier.** On a binding inside a function body it is `lyra-E081`: `pub` exports a name from its module and a local binding has none to export. It was accepted and ignored before 09/16.
 
 ### Targets (`lyra.toml`)

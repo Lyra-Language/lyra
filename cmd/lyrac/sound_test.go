@@ -82,9 +82,7 @@ let main = () -> u8 => {
 // both sides.
 func TestRun_GameSoundIsHeardAtThePsgsPitch(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -170,9 +168,7 @@ let main = () -> u8 => {
 // within frames.
 func TestRun_GameSoundPlaysAnFmPatchAtItsNote(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -327,9 +323,7 @@ const TUNE: Tune = Tune { first_order: 0, orders: 1, rows: 8, speed: 6 }
 // for the 68000 through std.genesis.sound, played in Sheliak where it is.
 func TestRun_GameMusicPlaysBothChips(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -531,9 +525,7 @@ const TUNE: Tune = Tune { first_order: 0, orders: 1, rows: 8, speed: 6, extended
 // one channel — through std.game.sound, and through std.genesis.sound in Sheliak.
 func TestRun_GameMusicExtendedChannel3(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	check := func(runtime string, samples []float64, rate int) {
@@ -638,9 +630,7 @@ let main = () -> void => {
 // the cartridge: heard while it plays, gone after.
 func TestRun_SampledEffectPlaysOnTheDAC(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	var bytes strings.Builder
@@ -757,9 +747,7 @@ let main = () -> void => {
 // runtimes (update_music_sampled).
 func TestRun_SampledEffectTakesTheDACFromTheSong(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	extra := `

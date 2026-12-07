@@ -545,9 +545,7 @@ func mixLinear(a, b uint32, t float64) uint32 {
 func TestRun_UiTinyVgViewer(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()

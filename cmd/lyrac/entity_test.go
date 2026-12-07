@@ -897,9 +897,7 @@ func TestRun_EntitiesDrawThroughArt(t *testing.T) {
 		t.Run(rt.name, func(t *testing.T) {
 			// std.game links SDL3; the Genesis half does not.
 			if rt.name == "game" {
-				if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-					t.Skip("no SDL3")
-				}
+				skipWithoutSDL3(t)
 			}
 			src := filepath.Join(t.TempDir(), "main.lyra")
 			if err := os.WriteFile(src, []byte(rt.repl.Replace(entityArtSource)), 0o644); err != nil {
@@ -1001,9 +999,7 @@ let main = () -> u8 => {
 // puts it.
 func TestRun_ArtDrawsGrownTurnedAndParallax(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")

@@ -475,9 +475,7 @@ let main = () -> u8 => {
 // scroll_map write and scroll the plane.
 func TestRun_GameCameraFollows(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")
@@ -523,9 +521,7 @@ let main = () -> u8 => {
 // in its middle.
 func TestRun_GameCameraPans(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import std.game.camera.{ Camera }
@@ -869,9 +865,7 @@ func (p ppm) at(x, y int) [3]byte {
 // the last frame — skipping without SDL3, or where SDL cannot open its dummy window.
 func playGame(t *testing.T, src string, args ...string) ppm {
 	t.Helper()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "game")
@@ -1594,9 +1588,7 @@ let ride_update = (hero: mut Entity, space: mut Space, riding: i64, cells: ref [
 // a touch would land it.
 func TestRun_GameCraftsFlyBetweenPlanets(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	src := filepath.Join(t.TempDir(), "main.lyra")
@@ -1836,9 +1828,7 @@ func TestRun_GameTouchPadLayout(t *testing.T) {
 	t.Parallel()
 	requireCC(t)
 	// The layout is pure, but std.game.pad imports SDL3, which the program links.
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	const w, h = 2556.0, 1179.0
 	unit := h * 0.13
@@ -2016,9 +2006,7 @@ let main = () -> u8 => {
 func TestRun_GameTalksFlagsChooseItsLines(t *testing.T) {
 	t.Parallel()
 	// std.game links SDL3, though this program opens no window.
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.lyra")

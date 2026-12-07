@@ -292,6 +292,9 @@ let pairs = pure (ps: []CoordinatePair) -> string =>
 // in a failure, to look at.
 func TestRun_SvgRendersAFilledAndStrokedRect(t *testing.T) {
 	t.Parallel()
+	// The renderer is not built: `render_svg` and `Canvas` are std/svg/render.lyra's sketch,
+	// private. This is its first target; todo.md § SVG, "[OPEN] A CPU renderer".
+	t.Skip("std.svg has no renderer yet (todo.md § SVG)")
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()

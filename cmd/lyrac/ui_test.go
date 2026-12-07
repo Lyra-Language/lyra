@@ -168,9 +168,7 @@ func drawUiExample(t *testing.T, src string) image.Image {
 // printed as well — skipping too where it found no font ("no font").
 func drawUiExampleWith(t *testing.T, src string, extra ...string) (image.Image, string) {
 	t.Helper()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "ui")
@@ -967,9 +965,7 @@ roles group '' | text 'Title' | button 'Save' | text 'Save' | checkbox 'Loud' | 
 func TestRun_UiFormFromTheKeyboard(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "form")
@@ -1236,9 +1232,7 @@ frames 9 over 100ms; clock 2100; script 35 of 40; opened https://example.com
 func TestRun_UiComponentsPort(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "components")
@@ -1389,9 +1383,7 @@ idle: 4 passes over 15000 ms, 2 frames drawn, 3 layouts
 func TestRun_UiBatchesGeometryCalls(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "SDL_VIDEODRIVER", "dummy")
 	setenv(t, "SDL_RENDER_DRIVER", "software")
 	setenv(t, "LYRA_STD", repoRoot(t))
@@ -1911,9 +1903,7 @@ modal open: heard delete
 // highlight was half size on a Retina display (10/21).
 func TestRun_UiAccessBoundsArePixels(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.sdl3.{ access_bounds }
@@ -3303,9 +3293,7 @@ let main = () -> u8 => {
 func TestRun_UiFallbackShadowsAndGradients(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "SDL_VIDEODRIVER", "dummy")
 	setenv(t, "SDL_RENDER_DRIVER", "software")
 	setenv(t, "LYRA_STD", repoRoot(t))
@@ -3402,9 +3390,7 @@ let box = pure (style: Style) -> Node<void> =>
 func TestRun_UiSdlRendererClipsToRoundedCorners(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "SDL_VIDEODRIVER", "dummy")
 	setenv(t, "SDL_RENDER_DRIVER", "software")
 	setenv(t, "LYRA_STD", repoRoot(t))
@@ -3697,9 +3683,7 @@ let main = () -> u8 => {
 // where they do.
 func TestRun_UiGpuEmptyClip(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -3772,9 +3756,7 @@ let main = () -> u8 => {
 // clear of it.
 func TestRun_UiGpuReadback(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -5184,9 +5166,7 @@ top later: radius 9, corners 6 6 0 0
 // SDL's display for a point is merely the nearest.
 func TestRun_UiWindowPosition(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "SDL_VIDEODRIVER", "dummy")
 	setenv(t, "SDL_RENDER_DRIVER", "software")
 	got := runUiProgram(t, `import ui.sdl3
@@ -6248,9 +6228,7 @@ the select at the foot: its list above it
 func TestRun_UiPopupsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "popups")
@@ -6521,9 +6499,7 @@ shortcut ⌘= / Ctrl+=: zoom in
 func TestRun_UiMenusExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "menus")
@@ -7291,9 +7267,7 @@ let main = () -> u8 => {
 // turns a wheel's across.
 func TestRun_UiWheelInput(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	got := runUiProgram(t, `import ui.sdl3.{ wheel_input }
 import ui.backend.{ InputEvent, Scrolled }
 
@@ -7667,9 +7641,7 @@ let view = pure () -> Node<Ev> => themed::<Ev>(light_theme(), Sheet {}, [
 func TestRun_UiTabsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "tabs")
@@ -7855,9 +7827,7 @@ on Apple's systems: the buttons 0 wide
 func TestRun_HitTestAnswers(t *testing.T) {
 	t.Parallel()
 	// Its C half calls SDL, so the program links SDL3 even though it opens no window.
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	got := runUiProgram(t, `import bindings.hittest.{ set_areas_only, answer }
 
 let main = () -> void => {
@@ -8026,9 +7996,7 @@ the run goes on
 func TestRun_UiTitleBarExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "titlebar")
@@ -8138,9 +8106,7 @@ an answer with none asked: 'cancelled'; waiting
 func TestRun_DialogQueue(t *testing.T) {
 	t.Parallel()
 	// Its C half calls SDL, so the program links SDL3 even though it opens no window.
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	got := runUiProgram(t, `import bindings.dialog.{ answer, poll, PathChosen, ChoiceCancelled, ChoiceFailed }
 
 let main = () -> void => {
@@ -8238,9 +8204,7 @@ later false: wrote true, missing nothing, read later false; taken:
 // write and a read asked together taken in turn, the read seeing what was written.
 func TestRun_WorkerReadsAndWritesOffTheLoop(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	dir := t.TempDir()
 	setenv(t, "UI_TMP", dir)
 	got := runUiProgram(t, `import bindings.worker.{ read, write, poll, FileText, FileWrote, WorkerAnswer }
@@ -8357,9 +8321,7 @@ hsv(210, 0.5, 0.8): #6699cc, back 210 0.5 0.8
 func TestRun_UiNotebookExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "notebook")
@@ -8405,9 +8367,7 @@ func TestRun_UiNotebookExample(t *testing.T) {
 func TestRun_UiColorsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "colors")
@@ -8902,9 +8862,7 @@ a board's size heard before it is painted, at 400x300, 500x200, the same again, 
 func TestRun_UiPaintedExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -8978,9 +8936,7 @@ func TestRun_UiPaintedExample(t *testing.T) {
 func TestRun_UiPixelsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -9062,9 +9018,7 @@ func TestRun_UiPixelsExample(t *testing.T) {
 func TestRun_UiDialogsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -9150,9 +9104,7 @@ tooltip: A new document
 func TestRun_UiPanelsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -9389,9 +9341,7 @@ let field = pure (laid: ref Laid<Ev>, origin: Point) -> Maybe<Point> => {
 func TestRun_UiDockExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -9466,9 +9416,7 @@ func TestRun_UiDockExample(t *testing.T) {
 func TestRun_UiWindowsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	bin := filepath.Join(t.TempDir(), "windows")
@@ -9529,9 +9477,7 @@ func TestRun_UiWindowsExample(t *testing.T) {
 // in without disturbing the first window's frames, and let go and closed, the first drawn on.
 func TestRun_UiGpuSecondWindow(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import ui.gpu
@@ -10313,9 +10259,7 @@ painted at 100,50:
 func TestRun_UiCellsExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()
@@ -10743,9 +10687,7 @@ row 2, showing: at 30
 // not; armed again with that data unread, it wakes at once.
 func TestRun_UiWakeWatch(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	setenv(t, "SDL_VIDEODRIVER", "dummy")
 	src := filepath.Join(t.TempDir(), "main.lyra")
@@ -10817,9 +10759,7 @@ func TestRun_UiQuitSignalWakesTheWait(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no SIGTERM")
 	}
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.lyra")
@@ -10906,9 +10846,7 @@ let main = () -> u8 => {
 func TestRun_UiFollowExample(t *testing.T) {
 	t.Parallel()
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	bin := filepath.Join(t.TempDir(), "follow")

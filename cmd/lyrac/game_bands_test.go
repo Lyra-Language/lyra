@@ -143,9 +143,7 @@ let main = () -> u8 => {
 // (11/13). `screen.show` counts a frame's updates no clear counted.
 func TestRun_GameCountsUpdatesNoSpriteListStarted(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", repoRoot(t))
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.lyra")

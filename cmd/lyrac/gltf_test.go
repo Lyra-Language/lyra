@@ -647,9 +647,7 @@ func makeGLB(doc, bin []byte) []byte {
 // finds no window or no GPU (Metal or Vulkan) to draw with, as on CI.
 func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	dir := t.TempDir()

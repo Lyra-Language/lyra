@@ -13,9 +13,7 @@ import (
 // sounding past its end, and once over, silent after.
 func TestRun_GameTrackIsHeardInStereo(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	if !archiveRunsHere(filepath.Join(root, "build", "lib", "liblyra-audio.a")) {
 		t.Skip("no build/lib/liblyra-audio.a built for this platform: run ./build.sh")
@@ -119,9 +117,7 @@ func peak(samples []float64, from, to int) float64 {
 // sides — before frame 30's TUNE.play(), and not after.
 func TestRun_GameSongStopsTheMusicTrack(t *testing.T) {
 	t.Parallel()
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	if !archiveRunsHere(filepath.Join(root, "build", "lib", "liblyra-audio.a")) {
 		t.Skip("no build/lib/liblyra-audio.a built for this platform: run ./build.sh")

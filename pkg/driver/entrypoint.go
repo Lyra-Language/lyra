@@ -70,7 +70,7 @@ func ResolveEntryPoint(res *Result) (*EntryPoint, []diag.Diagnostic) {
 		}}
 	}
 
-	decl, lambda := findTopLevelFunction(res.Program, EntryPointName)
+	decl, lambda := findTopLevelFunction(res.Program, EntryPointName, res.EntryFile)
 	if decl == nil {
 		return nil, []diag.Diagnostic{{
 			Severity: diag.SeverityError,
@@ -129,13 +129,13 @@ func ResolveEntryPoint(res *Result) (*EntryPoint, []diag.Diagnostic) {
 	}, nil
 }
 
-// findTopLevelFunction returns the top-level `let name = …` binding and, when its
+// findTopLevelFunction returns `file`'s top-level `let name = …` binding and, when its
 // value is a function literal, that lambda. decl is nil when no such binding
 // exists; lambda is nil when the binding's value is not a function.
-func findTopLevelFunction(program *ast.Program, name string) (*ast.VarDeclStmt, *ast.LambdaExpr) {
+func findTopLevelFunction(program *ast.Program, name, file string) (*ast.VarDeclStmt, *ast.LambdaExpr) {
 	for _, stmt := range program.Statements {
 		decl, ok := stmt.(*ast.VarDeclStmt)
-		if !ok || decl.Name != name {
+		if !ok || decl.Name != name || decl.GetLocation().File != file {
 			continue
 		}
 		lambda, _ := decl.Value.(*ast.LambdaExpr)

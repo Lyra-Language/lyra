@@ -388,9 +388,7 @@ func TestLive_AnIdleUiProgramTakesAChange(t *testing.T) {
 	}
 	requireCC(t)
 	skipWithoutText(t)
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	t.Setenv("LYRA_STD", repoRoot(t))
 	t.Setenv("SDL_VIDEODRIVER", "dummy")
 	t.Setenv("SDL_RENDER_DRIVER", "software")

@@ -79,7 +79,10 @@ type Result struct {
 	Packages []string
 	// Target is what the program is compiled for, from the `lyra.toml` governing the
 	// entry file (package target): the host when there is none.
-	Target      target.Target
+	Target target.Target
+	// EntryFile is the file the compile was entered at (the last unit): its `main` is the
+	// program's, whatever an imported module declares by that name.
+	EntryFile   string
 	Diagnostics []diag.Diagnostic
 }
 
@@ -154,6 +157,7 @@ func AnalyzeUnitsCached(units []modules.Unit, cache *CollectCache) *Result {
 	// The boundary is "everything except the file being edited": units arrive in
 	// dependency order with the entry file last.
 	boundary := len(units) - 1
+	res.EntryFile = units[boundary].File
 	key := prefixKey(units, boundary, prelude, graph)
 
 	var c *collector.Collector

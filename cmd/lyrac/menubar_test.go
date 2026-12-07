@@ -23,9 +23,7 @@ func TestRun_MenubarSubmenusAreInstalled(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "build", "lib", "liblyra-menubar.a")); err != nil {
 		t.Skip("no build/lib/liblyra-menubar.a — run ./build.sh")
 	}
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", root)
 	// Built in-process, lyrac is not the install's, so it does not search build/lib itself.
 	setenv(t, "LIBRARY_PATH", filepath.Join(root, "build", "lib"))
@@ -85,9 +83,7 @@ func TestRun_UiMenusInstalledInTheMacsBar(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "build", "lib", "liblyra-menubar.a")); err != nil {
 		t.Skip("no build/lib/liblyra-menubar.a — run ./build.sh")
 	}
-	if err := command(t, "pkg-config", "--exists", "sdl3").Run(); err != nil {
-		t.Skip("no SDL3")
-	}
+	skipWithoutSDL3(t)
 	setenv(t, "LYRA_STD", root)
 	setenv(t, "LIBRARY_PATH", filepath.Join(root, "build", "lib"))
 	dir := t.TempDir()
