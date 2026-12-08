@@ -158,6 +158,7 @@ let report = (m: Model) -> void => {
     println("  offset ${f(t.offset_x)} ${f(t.offset_y)} base ${floats(mat.base_color.slice(0, 4))} rotation ${f(mat.emissive_texture.rotation)} scale ${vec(pose.scales[3])}")
     println("  weights ${floats(pose.weights[0])} vertex 3 ${vertex(morphed(p, pose.weights[0]), 3)}")
     println("  drawn ${drawn(m, pose)}")
+    for l in m.placed_lights(pose, m.world_matrices(pose)) { println("  lit by ${l.light.name}") }
   }
   for l in m.lights {
     let kind = match l.kind {
@@ -167,7 +168,7 @@ let report = (m: Model) -> void => {
     }
     println("light ${l.name} ${kind} ${vec(l.color)} x ${f(l.intensity)} range ${f(l.range)} cone ${f(l.inner_cone)} to ${f(l.outer_cone)}")
   }
-  for p in m.placed_lights(rest) {
+  for p in m.placed_lights(m.rest_pose(), rest) {
     println("placed ${p.light.name} at ${vec(p.position)} toward ${vec(p.direction)}")
   }
   for e in m.environments {
@@ -303,18 +304,23 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"  offset 0.250 0.125 base 0.500 0.500 0.000 1.000 rotation 0.500 scale (1.000 1.000 1.000)",
 		"  weights 0.500 vertex 3 (1.000 1.000 1.000)",
 		"  drawn 0 1 2",
+		"  lit by ",
+		"  lit by torch",
 		// t 1.5: translation halfway from (3,0,0) to (3,2,0); rotation halfway from 90° to
 		// 180° (135°); scale key 1's; the spline from key 1 to key 2.
 		"at 1.500: (3.000 1.000 0.000) (0.000 0.000 " + fx(math.Sin(3*math.Pi/8)) + " " + fx(math.Cos(3*math.Pi/8)) + ") (2.000 2.000 2.000) (" + fx(cubic(2, 0, 2, 6)) + " 0.000 0.000)",
 		"  offset 0.750 0.625 base 0.000 0.500 0.500 0.750 rotation 1.500 scale (2.000 2.000 2.000)",
 		"  weights 1.500 vertex 3 (1.000 1.000 3.000)",
-		// j0 hidden, and j1 below it with it.
+		// j0 hidden, and j1 below it with it — its torch out too, as the spec has it.
 		"  drawn 0",
+		"  lit by ",
 		// Past the end, every channel holds its last key.
 		"at 9.000: (3.000 2.000 0.000) (0.000 0.000 1.000 0.000) (3.000 3.000 3.000) (2.000 0.000 0.000)",
 		"  offset 1.000 1.000 base 0.000 0.000 1.000 0.500 rotation 2.000 scale (3.000 3.000 3.000)",
 		"  weights 2.000 vertex 3 (1.000 1.000 4.000)",
 		"  drawn 0 1 2",
+		"  lit by ",
+		"  lit by torch",
 		// A spot as written, and a directional light with the extension's defaults.
 		"light torch spot (1.000 0.500 0.250) x 20.000 range 9.000 cone 0.200 to 0.500",
 		"light  directional (1.000 1.000 1.000) x 1.000 range 0.000 cone 0.000 to " + fx(math.Pi/4),

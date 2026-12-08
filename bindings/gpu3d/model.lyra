@@ -231,8 +231,8 @@ pub let draw_model = (
   let worlds = model.world_matrices(pose)
   let lights = match lighting {
     ViewerLights => [],
-    FileLights => light_floats(model.placed_lights(worlds), transform, false),
-    EnvironmentLight => light_floats(model.placed_lights(worlds), transform, true),
+    FileLights => light_floats(model.placed_lights(pose, worlds), transform, false),
+    EnvironmentLight => light_floats(model.placed_lights(pose, worlds), transform, true),
   }
   var opaque: []Draw = []
   var refracting: []Draw = []

@@ -220,7 +220,9 @@ a `--shot` for it.
   `KHR_animation_pointer` (`Target.Visible`, STEP keys of unsigned bytes read as 0 or 1).
   `drawn_nodes(pose)` is the shown nodes less each hidden one and everything below it — a
   child's own `visible: true` does not bring it back — and is what `bindings.gpu3d` draws.
-  **Only meshes hide**: a hidden node's lights and cameras stay. The framing's `bounds` leaves
+  **Its lights hide with it, its cameras stay**, as the spec has it (first written from
+  memory as meshes only; LightVisibility's blue spot then never blinked): `placed_lights`
+  takes the pose and walks `drawn_nodes`. The framing's `bounds` leaves
   out what the rest pose hides, so CubeVisibility's two red cubes, never drawn, don't push the
   green and blue ones off-centre; the blue one blinks every half second.
 - **A file's own environment** (12/07), `EXT_lights_image_based` (Babylon's and Adobe

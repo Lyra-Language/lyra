@@ -84,11 +84,12 @@ impl Model {
     out
   }
 
-  /// The lights the shown nodes carry, placed by `worlds` (its nodes' world matrices,
-  /// [world_matrices]): each at its node's origin, shining down the node's -Z.
-  pub let placed_lights = pure (self, worlds: []Mat4) -> []PlacedLight => {
+  /// The lights the nodes `pose` draws carry ([drawn_nodes]: a hidden node's light is out,
+  /// as its mesh is), placed by `worlds` (its nodes' world matrices, [world_matrices]): each
+  /// at its node's origin, shining down the node's -Z.
+  pub let placed_lights = pure (self, pose: Pose, worlds: []Mat4) -> []PlacedLight => {
     var out: []PlacedLight = []
-    for n in self.shown_nodes() {
+    for n in self.drawn_nodes(pose) {
       let i = self.nodes[n].light
       if i < 0 || i >= self.lights.len() || n >= worlds.len() { continue }
       let w = worlds[n]
