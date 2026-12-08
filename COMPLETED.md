@@ -277,6 +277,14 @@ a `--shot` for it.
   and a normal map's green points up it. Together red came out flipped. `cotangent_frame`
   puts the sign back and turns the bitangent, and `perturb_normal` uses it, so anisotropy and
   clearcoat normals, built by it too, are right as well.
+- **Photometric lights exposed** (12/07), for "PlaysetLightTest's round light is too intense":
+  the file's lights are real-world units — a 512-lux sun, a 1500-candela lamp inside a globe of
+  emissive strength 1500 — and its README asks a renderer for an exposure. Unscaled, the globe
+  bloomed across a quarter of the frame and its own lights turned the rug white. `Model.light_scale`
+  is the reference renderer's exposure, one over the brightest light or emission, taken only past
+  256: the other samples' own-scaled lights reach 180 and their emission 25, so only this and
+  NodePerformanceTest (a 10000-lux sun, now as dark as its screenshot) change. Its own lights
+  now show what Blender's render does: a dim rug, a pool of light round a white globe.
 - **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
   refused.
 

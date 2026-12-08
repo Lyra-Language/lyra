@@ -667,4 +667,24 @@ impl Model {
   /// Material `i`, or glTF's default for -1 or one the file lacks.
   pub let material_at = pure (self, i: i64) -> Material =>
     if i >= 0 && i < self.materials.len() { self.materials[i] } else { default_material() }
+
+  /// What a renderer multiplies the file's lights and emission by to show them: 1, unless the
+  /// brightest of them — a light's intensity, a material's emission times its strength — is
+  /// past [PHOTOMETRIC], where it is one over that brightest, which then shows as 1. Lights in
+  /// real-world units (PlaysetLightTest's 1500-candela lamp under a 512-lux sun) need an
+  /// exposure to fit a screen; this one is its reference renderer's, the brightest light.
+  pub let light_scale = pure (self) -> f32 => {
+    var brightest: f32 = 0.0
+    for l in self.lights { brightest = brightest.max(l.intensity) }
+    for m in self.materials {
+      let e = m.emissive.x.max(m.emissive.y).max(m.emissive.z) * m.emissive_strength
+      brightest = brightest.max(e)
+    }
+    if brightest > PHOTOMETRIC { 1.0 / brightest } else { 1.0 }
+  }
 }
+
+/// The brightest light or emission [Model.light_scale] leaves as it is. The sample models'
+/// own-scaled lights reach 180 (LightsPunctualLamp's bulb) and their emission 25; the
+/// photometric ones go from 512 lux up.
+pub const PHOTOMETRIC: f32 = 256.0

@@ -244,10 +244,14 @@ pub let draw_model = (
 ) -> bool => {
   let eye = Vec3 { x: camera[32], y: camera[33], z: camera[34] }
   let worlds = model.world_matrices(pose)
+  // The file's lights and emission exposed to fit the screen, where they are photometric.
+  let exposed = model.light_scale()
   let lights = match lighting {
     ViewerLights => [],
-    FileLights => light_floats(model.placed_lights(pose, worlds), transform, false),
-    EnvironmentLight => light_floats(model.placed_lights(pose, worlds), transform, true),
+    FileLights =>
+      light_floats(model.placed_lights(pose, worlds), transform, false, exposed),
+    EnvironmentLight =>
+      light_floats(model.placed_lights(pose, worlds), transform, true, exposed),
   }
   var opaque: []Draw = []
   var refracting: []Draw = []
@@ -300,7 +304,7 @@ pub let draw_model = (
       var floats: []f32 = []
       for v in place.m { floats.push(v) }
       for v in normals.m { floats.push(v) }
-      for v in material_floats(material, p.normals.len() == 0, units, scale) {
+      for v in material_floats(material, p.normals.len() == 0, units, scale, exposed) {
         floats.push(v)
       }
       var ints = [id,
@@ -341,11 +345,13 @@ pub let draw_model = (
 // The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]) — lighting alone, or
 // beside the environment where `environment` — moved by `transform` as the model is. **A point or spot light is kept as bright where it shines**:
 // `transform` scales the model by s, so every distance by s, and the intensity is multiplied by
-// s² (it falls with the distance squared) and the range by s. At most [MAX_LIGHTS], the first.
+// s² (it falls with the distance squared) and the range by s. Every intensity is multiplied by
+// `exposed` ([Model.light_scale]). At most [MAX_LIGHTS], the first.
 let light_floats = pure (
   placed: []PlacedLight,
   transform: Mat4,
-  environment: bool
+  environment: bool,
+  exposed: f32
 ) -> []f32 => {
   let count = if placed.len() < MAX_LIGHTS { placed.len() } else { MAX_LIGHTS }
   let s = transform.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length()
@@ -363,7 +369,7 @@ let light_floats = pure (
       Point => 1.0,
       Spot => 2.0,
     }
-    let bright = if kind > 0.5 { l.intensity * s * s } else { l.intensity }
+    let bright = exposed * if kind > 0.5 { l.intensity * s * s } else { l.intensity }
     let o = 4 + i * 4
     out[o] = at.x
     out[o + 1] = at.y
@@ -438,7 +444,8 @@ let material_floats = pure (
   m: ref Material,
   flat: bool,
   units: []i64,
-  scale: f32
+  scale: f32,
+  exposed: f32
 ) -> []f32 => {
   var out: []f32 = []
   for c in m.base_color { out.push(c) }
@@ -464,7 +471,7 @@ let material_floats = pure (
   out.push(m.emissive.x)
   out.push(m.emissive.y)
   out.push(m.emissive.z)
-  out.push(m.emissive_strength)
+  out.push(m.emissive_strength * exposed)
   out.push(m.transmission)
   out.push(m.clearcoat)
   out.push(m.clearcoat_roughness)
