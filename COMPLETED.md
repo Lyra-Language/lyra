@@ -9,6 +9,16 @@ Newest first.
 
 ## Dated log
 
+### 12/08/26 — Entities meet across a planet's seam
+
+In Vega's planet game the hero could not board a rocket landed on the moon by its depot,
+which stands by the moon's map seam. `move_in_with` wraps a walking entity's `x` back into the
+map, but a rocket put by its middle is not, so a hero at x 2 and a rocket reaching from 631 to
+643 were 640 apart to `meets`. `meets_at` now takes `other` the short way round
+(`Ring.toward`) when both entities are `OnPlanet` — the one case where an entity knows the
+ring; on `OnCameraPlanet` it still doesn't, and a single-planet game wrapping its map has the
+same seam to mind.
+
 ### 12/07/26 — The gpu3d viewer plays every clip at once
 
 InterpolationTest has nine clips, each animating one cube with one interpolation, and the

@@ -53,7 +53,7 @@ module std.game.entity
 import std.game.collision.{ Shape, Collider, TILE }
 import std.game.bodies
 import std.game.bodies.{ Body, Form }
-import std.game.ring.{ Grounding, OnCameraPlanet }
+import std.game.ring.{ Grounding, OnCameraPlanet, OnPlanet }
 import std.game.sprites
 
 /// An animation of a sprite: where its steps are in the game's step table, how many, how
@@ -530,14 +530,19 @@ impl Entity {
   pub let meets = pure (self: ref, other: ref Entity) -> bool =>
     self.meets_at(self.fx, self.fy, other)
 
-  /// [meets], were its top-left at (`x`, `y`).
+  /// [meets], were its top-left at (`x`, `y`). Both on a planet's map (`OnPlanet`), `other`
+  /// is met the short way round, across the map's seam where that is nearer.
   pub let meets_at = pure (self: ref, x: f32, y: f32, other: ref Entity) -> bool => {
     if !self.alive || !other.alive { return false }
+    var ox = other.fx
+    if let OnPlanet(ring) = self.grounding {
+      if let OnPlanet(_) = other.grounding { ox = x + ring.toward(x, other.fx) }
+    }
     for i in 0..<self.kind.collider_count {
       let a = self.kind.placed(self.kind.colliders[i], self.mirrored, self.scale)
       for j in 0..<other.kind.collider_count {
         let b = other.kind.placed(other.kind.colliders[j], other.mirrored, other.scale)
-        if a.meets(x, y, b, other.fx, other.fy) { return true }
+        if a.meets(x, y, b, ox, other.fy) { return true }
       }
     }
     false

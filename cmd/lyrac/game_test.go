@@ -98,6 +98,7 @@ func TestRun_GameEntitiesMoveCollideAndMeet(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "main.lyra")
 	if err := os.WriteFile(src, []byte(`import std.game.collision.{ Shape, Collider }
 import std.game.entity.{ Animation, EntityKind, MAX_FALL }
+import std.game.ring.{ Ring, OnPlanet }
 
 const STILL: Animation = Animation { sprite: 0, first: 0, count: 1, total: 1, looping: false }
 const NONE: Collider = Collider { shape: Shape { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, layers: 0, mask: 0 }
@@ -203,6 +204,15 @@ let main = () -> u8 => {
   // Facing the other way mirrors its colliders: feet x 4..14 still meet the star at 4..12.
   looking.mirrored = true
   if !looking.meets(star) { return 15 }
+  // Both on a planet's map (640 round), they meet across its seam: the feet at x 634..644
+  // reach the star at 2..10 past it — wrapped there, at 642..650 — and not off the planet.
+  let round = Ring { x: 0.0, y: 0.0, radius: 200.0, columns: 80 }
+  var seam_star = STAR.spawn(2.0, 12.0)
+  var at_seam = EntityKind { HERO | colliders: #[Collider { FEET | mask: 8 }, NONE, NONE, NONE] }.spawn(632.0, 0.0)
+  if at_seam.meets(seam_star) { return 49 }
+  seam_star.grounding = OnPlanet(round)
+  at_seam.grounding = OnPlanet(round)
+  if !at_seam.meets(seam_star) { return 50 }
 
   // The map's own colliders (move_in_with): a box drawn on the map in its pixels, x 20..28,
   // on layer 1, stops the feet as a tile's would; one on layer 2 does not.
