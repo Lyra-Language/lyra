@@ -285,6 +285,16 @@ a `--shot` for it.
   256: the other samples' own-scaled lights reach 180 and their emission 25, so only this and
   NodePerformanceTest (a 10000-lux sun, now as dark as its screenshot) change. Its own lights
   now show what Blender's render does: a dim rug, a pool of light round a white globe.
+- **Volume scatter** (12/07), for ScatteringSkull, drawn white where Substance Stager renders
+  teal frosted glass: all its colour is the draft `KHR_materials_volume_scatter`'s
+  multi-scatter colour (base colour white, diffuse transmission 1), which went unread. The
+  draft (glTF PR 2453, since renamed `KHR_materials_scatter` in 2579) defines that colour as
+  what a dense scattering volume is seen as, so without a subsurface pass a material that
+  scatters under diffuse transmission is shaded as one: light let in comes back out so tinted,
+  and light through to the far side is tinted too and attenuated over the thickness by the
+  volume's attenuation (as the Khronos renderer attenuates diffuse transmission). Not read:
+  the colour's texture and the anisotropy, which nothing here would use — the Khronos
+  renderer's split of the lobe by anisotropy and its screen-space Burley pass are left.
 - **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
   refused.
 

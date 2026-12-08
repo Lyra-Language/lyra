@@ -27,7 +27,7 @@ pub type Gpu3d = ^u8
 /// rebuilt per pixel from the texture coordinates).
 pub const VERTEX_FLOATS: i64 = 26
 
-/// Floats a draw: the model matrix (16), the normal matrix (16), then the material (196) —
+/// Floats a draw: the model matrix (16), the normal matrix (16), then the material (200) —
 /// base colour 4; five texture slots (base, metallic-roughness, normal, occlusion, emissive) of
 /// eight each, (uv set, offset x, offset y, rotation) and (scale x, scale y, strength, 0);
 /// (metallic, roughness, alpha mode, alpha cutoff); (emissive rgb, emissive strength);
@@ -37,8 +37,9 @@ pub const VERTEX_FLOATS: i64 = 26
 /// five but for the last, the [UNITS] unit their texture is bound to (-1 for none); (sheen
 /// rgb, sheen roughness); (specular colour rgb, specular strength); (a dielectric's F0 by its
 /// index of refraction, anisotropy strength, anisotropy rotation, 0); (iridescence, its index
-/// of refraction, its least and most thickness); (diffuse transmission colour rgb, factor).
-pub const DRAW_FLOATS: i64 = 228
+/// of refraction, its least and most thickness); (diffuse transmission colour rgb, factor);
+/// (multi-scatter colour rgb, 0).
+pub const DRAW_FLOATS: i64 = 232
 
 /// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
 /// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED] | [TRANSMIT] | [LINE_LIST] | [POINT_LIST] | [MIRRORED]),
@@ -75,12 +76,14 @@ pub const FLAT: f32 = 1.0
 pub const UNLIT: f32 = 2.0
 /// More of a material's flags: which `KHR_materials` extensions' shading it needs —
 /// `_specular` (or an index of refraction but 1.5's), `_sheen`, `_anisotropy`, `_iridescence`,
-/// `_diffuse_transmission`. (4 is the refraction's, set as the frame is drawn.)
+/// `_diffuse_transmission`, `_volume_scatter` (with diffuse transmission). (4 is the
+/// refraction's, set as the frame is drawn.)
 pub const SPECULAR: f32 = 8.0
 pub const SHEEN: f32 = 16.0
 pub const ANISOTROPY: f32 = 32.0
 pub const IRIDESCENCE: f32 = 64.0
 pub const DIFFUSE_TRANSMISSION: f32 = 128.0
+pub const SCATTER: f32 = 256.0
 
 /// Floats a camera: the view matrix (16), the projection (16), the eye's position (3).
 pub const CAMERA_FLOATS: i64 = 35

@@ -366,6 +366,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_anisotropy",
   "KHR_materials_iridescence",
   "KHR_materials_diffuse_transmission",
+  "KHR_materials_volume_scatter",
 ]
 
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
@@ -683,6 +684,12 @@ let material_of = pure (m: JsonValue) -> Material => {
     field(ext, "KHR_materials_dispersion"),
     "dispersion"
   ).as_number().unwrap_or(0.0))
+  let scatter = field(ext, "KHR_materials_volume_scatter")
+  out.scatters = match scatter {
+    JsonNull => false,
+    _ => true,
+  }
+  out.multiscatter_color = vec3_field(scatter, "multiscatterColorFactor", 0.0)
   let coat = field(ext, "KHR_materials_clearcoat")
   out.clearcoat = f32(field(coat, "clearcoatFactor").as_number().unwrap_or(0.0))
   out.clearcoat_roughness = f32(field(

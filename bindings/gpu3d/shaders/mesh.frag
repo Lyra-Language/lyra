@@ -44,7 +44,7 @@ layout(set = 2, binding = 15) uniform sampler2D env_map;
 // thickness, diffuse transmission, diffuse transmission colour. `sheen` (colour, roughness);
 // `specular` (colour, strength); `dielectric` (F0 by the index of refraction, anisotropy
 // strength, its rotation, 0); `film` (iridescence, its index of refraction, its least and most
-// thickness in nm); `diffuse_transmission` (colour, factor).
+// thickness in nm); `diffuse_transmission` (colour, factor); `scatter` (the multi-scatter colour, 0).
 layout(std140, set = 3, binding = 0) uniform Material {
   vec4 base_color;
   vec4 slots[10];
@@ -59,6 +59,7 @@ layout(std140, set = 3, binding = 0) uniform Material {
   vec4 dielectric;
   vec4 film;
   vec4 diffuse_transmission;
+  vec4 scatter;
   vec4 eye;
 } m;
 
@@ -68,6 +69,7 @@ const int SHEEN = 16;
 const int ANISOTROPY = 32;
 const int IRIDESCENCE = 64;
 const int DIFFUSE_TRANSMISSION = 128;
+const int SCATTER = 256;
 const int EXTENDED = SPECULAR | SHEEN | ANISOTROPY | IRIDESCENCE | DIFFUSE_TRANSMISSION;
 
 // The extension slots, as `ext_slots` orders them.
@@ -305,6 +307,9 @@ float x_film = 0.0;
 vec3 x_film_f = vec3(0.0);
 float x_dt = 0.0;
 vec3 x_dt_color = vec3(1.0);
+// The colour diffusely transmitted light comes back out with, where it scatters in a volume
+// under the surface (`SCATTER`); black where it is lost inside.
+vec3 x_dt_back = vec3(0.0);
 
 float max3(vec3 c) { return max(c.r, max(c.g, c.b)); }
 
@@ -341,7 +346,7 @@ vec3 shade_ext(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 albedo, float metalli
     spec = ggx(nh, rough * rough) * smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 1e-4));
   }
   vec3 kd = (1.0 - f) * (1.0 - metallic) * diffuse;
-  vec3 front = kd * albedo / PI * (1.0 - x_dt) + spec;
+  vec3 front = kd * (albedo * (1.0 - x_dt) + x_dt_back * x_dt) / PI + spec;
   if (max3(x_sheen) > 0.0) {
     float alpha = max(x_sheen_rough * x_sheen_rough, 1e-3);
     float inv = 1.0 / alpha;
@@ -372,7 +377,8 @@ vec3 ambient_ext(vec3 n, vec3 v, vec3 albedo, float metallic, float rough, vec3 
     bent = normalize(mix(bent, n, k));
   }
   vec3 kd = albedo * (1.0 - metallic) * (1.0 - fa) * diffuse;
-  vec3 light = ambient_light(n) * kd * (1.0 - x_dt) + glossy_light(reflect(-v, bent), rough) * fa;
+  vec3 back = (1.0 - metallic) * (1.0 - fa) * diffuse * x_dt * x_dt_back;
+  vec3 light = ambient_light(n) * (kd * (1.0 - x_dt) + back) + glossy_light(reflect(-v, bent), rough) * fa;
   if (x_dt > 0.0) light += ambient_light(-n) * (1.0 - metallic) * (1.0 - fa) * diffuse * x_dt * x_dt_color;
   if (max3(x_sheen) > 0.0) light = light * sheen_scale() + ambient_light(n) * x_sheen * 0.157;
   return light;
@@ -560,6 +566,17 @@ void main() {
   if ((flags & DIFFUSE_TRANSMISSION) != 0) {
     x_dt = clamp(m.diffuse_transmission.w * ext_texel(DIFFUSE_TRANSMISSION_SLOT).a, 0.0, 1.0);
     x_dt_color = m.diffuse_transmission.rgb * pow(ext_texel(DIFFUSE_TRANSMISSION_COLOR_SLOT).rgb, vec3(2.2));
+    if ((flags & SCATTER) != 0) {
+      // KHR_materials_volume_scatter: a dense scattering volume under a diffusely transmitting
+      // surface is seen as a diffuse surface of its multi-scatter albedo (as the extension
+      // defines that colour): light let in comes back out so tinted, and what goes on through
+      // to the far side is tinted too and attenuated over the volume's thickness.
+      vec3 ms = m.scatter.rgb;
+      x_dt_back = x_dt_color * ms;
+      float thickness = m.volume.x * ext_texel(THICKNESS_SLOT).g;
+      vec3 through = m.volume.z > 0.0 ? pow(m.attenuation.rgb, vec3(thickness / m.volume.z)) : vec3(1.0);
+      x_dt_color *= ms * through;
+    }
   }
   // Lit by the viewer's key, fill and sky; by the file's lights alone; or by the environment
   // and the file's lights.

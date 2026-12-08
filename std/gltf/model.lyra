@@ -263,6 +263,11 @@ pub struct Material {
   /// `KHR_materials_dispersion`: how far the volume spreads colours apart, as 20 over its Abbe
   /// number (0, without it, for none). Only a volume disperses.
   dispersion: f32 = 0.0,
+  /// `KHR_materials_volume_scatter` (a draft): whether the volume scatters, and its
+  /// multi-scatter albedo — the colour a dense scattering volume is seen as, light having
+  /// bounced in it many times (black, its default, for a volume that scatters nothing back).
+  scatters: bool = false,
+  multiscatter_color: Vec3 = Vec3.zero(),
   /// `KHR_materials_clearcoat`'s factor and roughness, 0 without it.
   clearcoat: f32,
   clearcoat_roughness: f32,

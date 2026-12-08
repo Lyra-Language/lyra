@@ -116,7 +116,7 @@ let report = (m: Model) -> void => {
   println("transmission ${f(mat.transmission)} ior ${f(mat.ior)} thickness ${f(mat.thickness)} attenuation ${vec(mat.attenuation_color)} over ${f(mat.attenuation_distance)} dispersion ${f(mat.dispersion)}")
   println("clearcoat ${f(mat.clearcoat)} normal ${mat.clearcoat_normal_texture.texture} x ${f(mat.clearcoat_normal_texture.strength)} sheen ${vec(mat.sheen_color)} ${f(mat.sheen_roughness)} texture ${mat.sheen_color_texture.texture}")
   println("specular ${f(mat.specular)} ${vec(mat.specular_color)} anisotropy ${f(mat.anisotropy_strength)} ${f(mat.anisotropy_rotation)} texture ${mat.anisotropy_texture.texture} set ${mat.anisotropy_texture.uv_set}")
-  println("iridescence ${f(mat.iridescence)} ${f(mat.iridescence_ior)} ${f(mat.iridescence_thickness_min)} to ${f(mat.iridescence_thickness_max)} diffuse transmission ${f(mat.diffuse_transmission)} ${vec(mat.diffuse_transmission_color)}")
+  println("iridescence ${f(mat.iridescence)} ${f(mat.iridescence_ior)} ${f(mat.iridescence_thickness_min)} to ${f(mat.iridescence_thickness_max)} diffuse transmission ${f(mat.diffuse_transmission)} ${vec(mat.diffuse_transmission_color)} scatters ${mat.scatters} ${vec(mat.multiscatter_color)}")
   let t = mat.base_color_texture
   println("texture ${t.texture} set ${t.uv_set} offset ${f(t.offset_x)} ${f(t.offset_y)} rotation ${f(t.rotation)} scale ${f(t.scale_x)} ${f(t.scale_y)}")
   let s = m.samplers[m.textures[0].sampler]
@@ -267,7 +267,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"clearcoat 0.300 normal 0 x 2.000 sheen (0.100 0.200 0.300) 0.400 texture 0",
 		"specular 0.500 (0.900 0.800 0.700) anisotropy 0.600 0.700 texture 0 set 1",
 		// The film's least thickness its default, 100 nm.
-		"iridescence 0.800 1.600 100.000 to 500.000 diffuse transmission 0.250 (0.500 1.000 0.500)",
+		"iridescence 0.800 1.600 100.000 to 500.000 diffuse transmission 0.250 (0.500 1.000 0.500) scatters true (0.200 0.500 0.600)",
 		"texture 0 set 0 offset 0.100 0.200 rotation 0.500 scale 2.000 3.000",
 		"sampler 9728 9987 33071 33648",
 		"image image/png 12 bytes",
@@ -616,6 +616,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				"KHR_materials_diffuse_transmission": map[string]any{
 					"diffuseTransmissionFactor": 0.25, "diffuseTransmissionColorFactor": []any{0.5, 1, 0.5},
 				},
+				"KHR_materials_volume_scatter": map[string]any{"multiscatterColorFactor": []any{0.2, 0.5, 0.6}},
 			},
 		}},
 		"textures": []any{map[string]any{"source": 0, "sampler": 0}},

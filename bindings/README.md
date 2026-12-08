@@ -816,7 +816,9 @@ primitive in its material for the pose's variant (`material_in(pose.variant)`,
   `_ior`'s F0) with F90 below 1, `_sheen`'s Charlie lobe over the rest, `_anisotropy`'s
   stretched GGX (and a bent reflection), `_iridescence`'s thin-film Fresnel (Belcour), and
   `_diffuse_transmission`'s Lambertian lobe lit from behind; `_clearcoat`'s textures and normal
-  map. Each is a flag (`SPECULAR` and on) a material sets only where it needs it, and
+  map. The draft `_volume_scatter` (`SCATTER`), under diffuse transmission, has no
+  subsurface pass: the light let in comes back out tinted by the multi-scatter colour, and
+  what goes through is tinted too and attenuated over the volume's thickness. Each is a flag (`SPECULAR` and on) a material sets only where it needs it, and
   `mesh.frag` shades a material without them through its old code — so the frames compared
   against the raylib reference do not move. **Fourteen extension slots share nine units**:
   `draw_model` binds each distinct texture a draw's extension slots use to one of `UNITS`

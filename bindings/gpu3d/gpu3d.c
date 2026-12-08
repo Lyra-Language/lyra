@@ -26,8 +26,8 @@ static const float PI_F = 3.14159265f;
 // What one vertex holds: position 3, normal 3, uv0 2, uv1 2, colour 4, joints 4, weights 4,
 // tangent 4 (zero where the file gives none).
 enum { VERTEX_FLOATS = 26 };
-// One draw's floats: model matrix 16, normal matrix 16, material 196 (mesh.frag's block but the eye).
-enum { DRAW_FLOATS = 228, MATERIAL_FLOATS = 196, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
+// One draw's floats: model matrix 16, normal matrix 16, material 200 (mesh.frag's block but the eye).
+enum { DRAW_FLOATS = 232, MATERIAL_FLOATS = 200, MAX_LIGHTS = 8, LIGHT_FLOATS = 4 + MAX_LIGHTS * 16 };
 // mesh.frag's `Lights`: the file's lights as the Lyra side gives them, then the environment's
 // nine spherical harmonics (a vec4 each).
 enum { SH_FLOATS = 36, LIGHT_BLOCK = LIGHT_FLOATS + SH_FLOATS };

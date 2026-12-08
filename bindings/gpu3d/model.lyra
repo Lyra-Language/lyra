@@ -518,6 +518,10 @@ let material_floats = pure (
   out.push(m.diffuse_transmission_color.y)
   out.push(m.diffuse_transmission_color.z)
   out.push(m.diffuse_transmission)
+  out.push(m.multiscatter_color.x)
+  out.push(m.multiscatter_color.y)
+  out.push(m.multiscatter_color.z)
+  out.push(0.0)
   out
 }
 
@@ -534,6 +538,8 @@ let extension_flags = pure (m: ref Material) -> f32 => {
   if m.anisotropy_strength > 0.0 { flags += ANISOTROPY }
   if m.iridescence > 0.0 { flags += IRIDESCENCE }
   if m.diffuse_transmission > 0.0 { flags += DIFFUSE_TRANSMISSION }
+  // A scattering volume is shaded through the diffuse transmission it is seen by.
+  if m.scatters && m.diffuse_transmission > 0.0 { flags += SCATTER }
   flags
 }
 
