@@ -552,7 +552,9 @@ func gltfFixture() ([]byte, map[string]any) {
 			}}},
 		},
 		"scenes": []any{map[string]any{"nodes": []any{0},
-			"extensions": map[string]any{"EXT_lights_image_based": map[string]any{"light": 0}}}},
+			"extensions": map[string]any{"EXT_lights_image_based": map[string]any{"light": 0}}},
+			// A second scene, empty, for the viewer's --scene.
+			map[string]any{"name": "bare", "nodes": []any{}}},
 		"nodes": []any{
 			map[string]any{"name": "root", "children": []any{1, 3}, "translation": []any{0, 1, 0}, "mesh": 0, "skin": 0,
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 1}}},
@@ -803,6 +805,7 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 		"ok    framed to size FIT",
 		"ok    the rest pose draws something",
 		"ok      its middle draws something",
+		"2 scenes, showing 0, which N steps through",
 	} {
 		if !strings.Contains(string(printed), line) {
 			t.Errorf("--check printed no %q:\n%s", line, printed)
@@ -841,6 +844,28 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	}
 	if drawn < 2000 {
 		t.Errorf("only %d of the middle's pixels are not the background", drawn)
+	}
+
+	// The file's second scene (`--scene 1`) holds nothing: the frame is the background alone.
+	bare := filepath.Join(dir, "bare.png")
+	if printed, err := command(t, bin, "--shot", bare, model, "--scene", "1").CombinedOutput(); err != nil {
+		t.Fatalf("--shot --scene: %v\n%s", err, printed)
+	}
+	if b, err := os.Open(bare); err != nil {
+		t.Fatal(err)
+	} else {
+		defer b.Close()
+		bareFrame, err := png.Decode(b)
+		if err != nil {
+			t.Fatalf("the bare shot is not a PNG: %v", err)
+		}
+		for y := 200; y < 400; y += 10 {
+			for x := 300; x < 500; x += 10 {
+				if c := rgbAt(bareFrame, x, y); !near(c, background, 8) {
+					t.Fatalf("scene 1 is empty, but (%d, %d) is %v, not the background", x, y, c)
+				}
+			}
+		}
 	}
 
 	// The camera moved right by a model's width (FIT), the model is drawn to the left: about

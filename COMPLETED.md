@@ -247,6 +247,10 @@ a `--shot` for it.
   the GPU already. The viewer's V steps through them and back to the file's own;
   `--variant` picks one for a shot. A primitive's mappings stop at the last variant they name,
   so a variant past them shows its own material, as one between them that none names does.
+- **Scenes** (12/07), for MultipleScenes: the viewer opens the scene the file names (its
+  `scene`), N steps through the others and `--scene` picks one for a shot. Only the framing
+  is done again — `Model.scene` already decides which nodes are shown, and every scene's meshes
+  are on the GPU — and the environment is chosen anew, a scene naming its own.
 - **Every primitive mode drawn** (12/07), for "MeshPrimitiveModes just shows one hexagon":
   `Primitive.listed()` spells a line strip or loop out as segments and a triangle strip or fan
   as triangles (a strip's every other one turned round, so all wind alike), and `gpu3d` keeps

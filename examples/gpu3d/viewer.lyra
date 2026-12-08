@@ -8,7 +8,7 @@ module main
 //!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
 //!     [--yaw 30 --pitch 15 --zoom 1] [--forward 0 --right 0 --up 0]
 //!     [--own-lights | --env-lit] [--env path/to/environment.hdr] [--exposure 1] [--camera 0]
-//!     [--variant 0]
+//!     [--variant 0] [--scene 0]
 //!
 //! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
@@ -20,7 +20,8 @@ module main
 //! exposure down and up half a stop from its own (which brings its mean light to the viewer's
 //! lights'; `--exposure` is stops from there for a shot), C steps from the viewer's
 //! camera through the file's own (glTF's `cameras`, each where its node puts it, moving with an
-//! animated node) and back, V steps through the file's material variants
+//! animated node) and back, N steps through the file's scenes (`--scene` for a shot), V
+//! steps through the file's material variants
 //! (`KHR_materials_variants`, `--variant` for a shot) and back to its own materials, and R
 //! resets the view. Through a file's camera the model is seen as
 //! the file placed it: turning, zooming and moving are the viewer's camera's. Drop another file on the window to open that
@@ -110,6 +111,7 @@ import bindings.sdl3.{
   KEY_L,
   KEY_C,
   KEY_V,
+  KEY_N,
   KEY_MINUS,
   KEY_EQUALS,
   KEY_ESCAPE,
@@ -200,6 +202,10 @@ let main = () -> u8 => {
           args,
           "--variant"
         ).map((c) => c.parse_i64().unwrap_or(-1)).unwrap_or(-1),
+        scene: value_of(
+          args,
+          "--scene"
+        ).map((c) => c.parse_i64().unwrap_or(-1)).unwrap_or(-1),
       }
       let lighting = if has_flag(args, "--env-lit") {
         ENVIRONMENT
@@ -272,12 +278,22 @@ let open = (g: Gpu3d, path: string) -> Result<Opened, string> => {
     Ok(m) => m,
     Err(why) => return Err(why),
   }
-  let worlds = model.world_matrices(model.rest_pose())
-  let (lo, hi) = model.bounds(worlds).unwrap_or((Vec3.zero(), Vec3.zero()))
   let up = upload(g, model)
   for note in up.notes { println("  ${note}") }
-  Ok(Opened { path: path, model: model, up: up, centre: lo.lerp(hi, 0.5), size: hi - lo })
+  Ok(framed_at(path, model, up))
 }
+
+/// An opened model framed by its bounds at rest: those of the scene it shows.
+let framed_at = pure (path: string, model: Model, up: Uploaded) -> Opened => {
+  let worlds = model.world_matrices(model.rest_pose())
+  let (lo, hi) = model.bounds(worlds).unwrap_or((Vec3.zero(), Vec3.zero()))
+  Opened { path: path, model: model, up: up, centre: lo.lerp(hi, 0.5), size: hi - lo }
+}
+
+/// `o` showing scene `scene` of its file's instead, framed anew; it stays on the GPU as it is,
+/// every scene's meshes being there.
+let in_scene = pure (o: ref Opened, scene: i64) -> Opened =>
+  framed_at(o.path, Model { o.model | scene: scene }, o.up)
 
 /// The transform that frames a model: its centre to the origin, turned `yaw` degrees round and
 /// `pitch` down, then scaled so its largest side is [FIT] times `zoom`.
@@ -605,6 +621,27 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
                 v.camera = if v.camera + 1 >= n { -1 } else { v.camera + 1 }
                 say_camera(opened, v.camera)
               }
+            } else if k == KEY_N {
+              match opened {
+                Some(o) => if o.model.scenes.len() < 2 {
+                  println("  it has no other scene")
+                } else {
+                  let next = Some(in_scene(o, (o.model.scene + 1) % o.model.scenes.len()))
+                  opened = next
+                  let (has, own) = environment_for(
+                    g,
+                    next,
+                    environment_at,
+                    has_environment,
+                    own_environment
+                  )
+                  has_environment = has
+                  own_environment = own
+                  v = started(next)
+                  say_scene(next)
+                },
+                None => {},
+              }
             } else if k == KEY_V {
               let n = variant_count(opened)
               if n == 0 {
@@ -817,6 +854,15 @@ let say_clip = (opened: Maybe<Opened>, clip: i64) -> void => match opened {
   None => {},
 }
 
+/// Which of its file's scenes the model open shows, a line.
+let say_scene = (opened: Maybe<Opened>) -> void => match opened {
+  Some(o) => if o.model.scene >= 0 && o.model.scene < o.model.scenes.len() {
+    let name = o.model.scenes[o.model.scene].name
+    println("  scene ${o.model.scene} of ${o.model.scenes.len()}${if name == "" { "" } else { " (${name})" }}")
+  },
+  None => {},
+}
+
 /// How many material variants the model open has (`KHR_materials_variants`).
 let variant_count = pure (opened: Maybe<Opened>) -> i64 => match opened {
   Some(o) => o.model.variants.len(),
@@ -849,6 +895,9 @@ let describe = (o: ref Opened) -> void => {
       "${o.model.skins.len()} skins, ${o.model.animations.len()} clips, " ++
       "${o.model.lights.len()} lights, ${o.model.cameras.len()} cameras")
   println("  size ${two(o.size.x)} x ${two(o.size.y)} x ${two(o.size.z)}")
+  if o.model.scenes.len() > 1 {
+    println("  ${o.model.scenes.len()} scenes, showing ${o.model.scene}, which N steps through")
+  }
   if o.model.variants.len() > 0 {
     println("  material variants, which V steps through: ${o.model.variants.join(", ")}")
   }
@@ -891,6 +940,8 @@ struct Turn {
   camera: i64,
   /// The material variant it is shown in (`KHR_materials_variants`), -1 for its own.
   variant: i64,
+  /// The file's scene it shows, -1 for the one the file names.
+  scene: i64,
 }
 
 /// Flag `name`'s number, or `fallback`.
@@ -926,13 +977,16 @@ let run_shot = (
   turn: Turn
 ) -> u8 => {
   match with_window((g: Gpu3d, window: Window) -> u8 => {
-    let o = match open(g, path) {
+    let file = match open(g, path) {
       Ok(o) => o,
       Err(why) => {
         println("could not open ${path}: ${why}")
         return 1
       },
     }
+    let o = if turn.scene >= 0 && turn.scene < file.model.scenes.len() {
+      in_scene(file, turn.scene)
+    } else { file }
     if lighting == FILE_LIGHTS && o.model.lights.len() == 0 {
       println("${path} has no lights of its own")
     }
@@ -1205,7 +1259,8 @@ const VALUED_FLAGS: []string = [
   "--env",
   "--exposure",
   "--camera",
-  "--variant"
+  "--variant",
+  "--scene"
 ]
 
 /// The arguments that are not flags or a flag's value.
