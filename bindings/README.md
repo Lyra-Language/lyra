@@ -981,6 +981,20 @@ Maybe<Webp>` answers RGBA pixels (straight alpha) in a Lyra-owned array, lossy a
 alike — not an animated WebP; `is_webp(bytes)` tests for the RIFF `WEBP` header. Link
 `-lwebp` (`brew install webp`, Debian `libwebp-dev`), found through `pkg: "libwebp"`.
 
+## `bindings/draco/`
+
+Google's Draco, for glTF's `KHR_draco_mesh_compression`: `decode_draco(bytes, ids,
+normalized) -> Maybe<DracoMesh>` decodes a mesh and copies its triangles' corners and the
+attributes asked for by Draco id (floats, integers scaled to 0–1 where `normalized`; empty
+for an id the mesh lacks) into arrays Lyra owns, freeing Draco's mesh before it returns.
+Hand it to `std.gltf`'s `read_gltf_with`. **libdraco is C++**, so the C half (`draco.cpp`) is
+built by `build.sh` as a shared library, `build/lib/liblyra-draco.dylib` or `.so`, linking the
+C++ runtime itself: a program names only `@link("lyra-draco")`, and lyrac's rpath to the
+install's `lib/` finds it. Draco's own `draco.pc` gives relative paths, so the script asks
+`brew --prefix draco` (else `/usr`). Without Draco (`brew install draco`, Debian
+`libdraco-dev`) it builds `draco_stub.c` into `liblyra-draco.a`, whose decode answers `None`,
+so a program still links. Tested by `cmd/lyrac/draco_test.go`.
+
 ## `bindings/harfbuzz.lyra` and `bindings/freetype.lyra`
 
 `ui.text`'s shaping and rasterizing, one library each, both reading the same font file.

@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 
 // findAccessKit puts the shim archives every program over `ui.sdl3` and `ui.gpu` links —
 // liblyra-accesskit.a, liblyra-gpu.a, liblyra-wake.a, liblyra-menubar.a (`ui.sdl3` installs
-// `App.menus` through it), liblyra-hittest.a, liblyra-dialog.a and liblyra-worker.a — on `LIBRARY_PATH`: build.sh's in
+// `App.menus` through it), liblyra-hittest.a, liblyra-dialog.a and liblyra-worker.a — and liblyra-draco (the 3D viewer's) on `LIBRARY_PATH`: build.sh's in
 // build/lib when it has run, else each one's stub compiled into `tmp` (CI tests before it
 // builds, and a test needs neither AccessKit nor a GPU) — the wake's own source, which needs
 // nothing but a C compiler. A machine with no C compiler gets neither, and those
@@ -56,9 +56,13 @@ func findAccessKit(tmp string) {
 		{"liblyra-hittest.a", filepath.Join(root, "bindings", "hittest", "hittest.c")},
 		{"liblyra-dialog.a", filepath.Join(root, "bindings", "dialog", "dialog.c")},
 		{"liblyra-worker.a", filepath.Join(root, "bindings", "worker", "worker.c")},
+		{"liblyra-draco.a", filepath.Join(root, "bindings", "draco", "draco_stub.c")},
 	} {
 		if _, err := os.Stat(filepath.Join(built, shim.archive)); err == nil {
 			continue
+		}
+		if _, err := os.Stat(filepath.Join(built, strings.TrimSuffix(shim.archive, ".a")+sharedSuffix())); err == nil {
+			continue // built shared (liblyra-draco, over C++ Draco)
 		}
 		obj := filepath.Join(tmp, shim.archive+".o")
 		if exec.Command("cc", "-c", "-o", obj, shim.stub).Run() == nil &&
@@ -72,4 +76,23 @@ func findAccessKit(tmp string) {
 		path = append(path, old)
 	}
 	os.Setenv("LIBRARY_PATH", strings.Join(path, string(os.PathListSeparator)))
+	// A shared library there (liblyra-draco, which carries the C++ runtime) is found at run
+	// time by the rpath lyrac adds to an install's `lib/` — but the tests' root is the
+	// repository, whose `lib/` is `build/lib`, so a program built here is told where it is.
+	loader := "LD_LIBRARY_PATH"
+	if runtime.GOOS == "darwin" {
+		loader = "DYLD_LIBRARY_PATH"
+	}
+	if old := os.Getenv(loader); old != "" {
+		built += string(os.PathListSeparator) + old
+	}
+	os.Setenv(loader, built)
+}
+
+// sharedSuffix is a shared library's file suffix on this machine.
+func sharedSuffix() string {
+	if runtime.GOOS == "darwin" {
+		return ".dylib"
+	}
+	return ".so"
 }

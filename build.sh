@@ -200,4 +200,14 @@ else
   gpu3d_note="a stub liblyra-gpu3d.a (${gpu3d_err##*: })"
 fi
 
-printf 'built %s/{lyrac,lyra-lsp} %s, %s, lib/liblyra-{menubar,pty,wake,hittest,dialog,worker,audio}.a, %s, %s, %s and %s, with std -> ../std, bindings -> ../bindings, ui -> ../ui\n' "$OUT" "$fmt_note" "$lui_note" "$imgui_note" "$accesskit_note" "$gpu_note" "$gpu3d_note"
+# **The C++ half of `bindings.draco`**, into `build/lib/liblyra-draco.{dylib,so}`: Draco mesh
+# decoding for glTF's KHR_draco_mesh_compression (`bindings/draco/build.sh`); a stub archive
+# without Draco installed.
+draco_note='lib/liblyra-draco'
+if draco_err=$("$ROOT/bindings/draco/build.sh" "$OUT" 2>&1); then
+  :
+else
+  draco_note="a stub liblyra-draco.a (${draco_err##*: })"
+fi
+
+printf 'built %s/{lyrac,lyra-lsp} %s, %s, lib/liblyra-{menubar,pty,wake,hittest,dialog,worker,audio}.a, %s, %s, %s, %s and %s, with std -> ../std, bindings -> ../bindings, ui -> ../ui\n' "$OUT" "$fmt_note" "$lui_note" "$imgui_note" "$accesskit_note" "$gpu_note" "$gpu3d_note" "$draco_note"

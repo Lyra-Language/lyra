@@ -534,8 +534,12 @@ channels move a material's texture transforms (the `TEXTURE_SLOTS` slots a `Mate
 the core five numbered by `BASE_COLOR_SLOT` and the rest, then the extensions' from
 `TRANSMISSION_SLOT` to `DIFFUSE_TRANSMISSION_COLOR_SLOT`) and its base colour, emissive, metallic, roughness and emissive
 strength factors, and a node's properties; a pointer to anything else is a channel of target
-`Unread`, kept and applied to nothing. A required extension not read here (Draco, meshopt) is
-refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`
+`Unread`, kept and applied to nothing. A required extension not read here (meshopt) is
+refused by name. **Draco** (`KHR_draco_mesh_compression`) is read given a decoder:
+`read_gltf_with(path, draco)` and `parse_gltf_with(bytes, fetch, draco)`, `draco` answering a
+primitive's compressed bytes, the Draco ids wanted and whether each is normalized with a
+`DracoMesh` (`indices`, and `attributes` in the order asked) or `None` — `bindings.draco`'s
+`decode_draco`, which std cannot import; `read_gltf` refuses a Draco model by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`
 a `Directional`, `Point` or `Spot` kind, its colour, intensity, range and cone, the
 extension's defaults filled in) and carried by nodes (`node.light`); `placed_lights(pose, worlds)`
 gives each drawn one (a node `KHR_node_visibility` hides carries none) where its node puts it, shining down the node's −Z.

@@ -316,6 +316,21 @@ a `--shot` for it.
   (`SPEC_GLOSS`) as the extension's own conversion has it: F0 the specular colour, roughness
   one less the glossiness, the diffuse times one less the specular's largest channel. The two
   bottles now match each other and the sample's screenshot.
+- **Draco** (12/08), for SunglassesKhronos's `glTF-Draco` (the plain siblings opened):
+  `KHR_draco_mesh_compression`, required, was refused. Google's libdraco decodes it, bound as
+  `bindings.draco`; libdraco is C++, so its half (`draco.cpp`) is a **shared** library,
+  `liblyra-draco.dylib`/`.so`, carrying libc++ or libstdc++ itself so a program names only
+  `@link("lyra-draco")` — lyrac's rpath to an install's `lib/` holding one finds it at run time.
+  Draco's own `draco.pc` gives relative paths, so its `build.sh` asks `brew --prefix` (else
+  `/usr`); without Draco it builds a stub whose decode answers nothing. `std.gltf` takes the
+  decoder as a parameter (`read_gltf_with`, `parse_gltf_with`), since std cannot import a
+  binding, and a **pure** reader may call a function parameter but not one held in a struct
+  or a `Maybe` — those are charged every effect; so it is passed down with a `decodes` flag,
+  `read_gltf` passing one answering `None`. A decoded primitive's attributes and indices
+  replace its accessors', the accessors still giving count, width and normalization. All 16
+  `glTF-Draco` samples open, triangle counts matching the plain ones; Sunglasses draws as its
+  plain sibling. A test decodes a quad encoded by `draco_encoder` and reads it through a
+  `.gltf`. Linux needs `libdraco-dev` (LINUX.md).
 - **Not read yet**: KTX2 images, left out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL

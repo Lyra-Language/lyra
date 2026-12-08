@@ -11,8 +11,8 @@ import std.math.{ Vec3, Quat, Mat4, mat4_of, from_trs }
 /// # Errors
 ///
 /// Why it could not be read: the file or a buffer missing, the JSON not parsing, an accessor
-/// outside its buffer, or an extension the model requires that is not read here (Draco and
-/// meshopt compression).
+/// outside its buffer, or an extension the model requires that is not read here (Draco
+/// compression, which [read_gltf_with] reads given a decoder, and meshopt).
 pub let read_gltf = (path: string) -> Result<Model, string> => {
   let bytes = match read_bytes(path) {
     Some(b) => b,
@@ -25,6 +25,26 @@ pub let read_gltf = (path: string) -> Result<Model, string> => {
   )
 }
 
+/// [read_gltf], with `draco` decoding the `KHR_draco_mesh_compression` primitives
+/// (`bindings.draco`'s `decode_draco`): given a primitive's compressed bytes, the Draco ids of
+/// the attributes wanted and whether glTF reads each normalized, the mesh, or `None` where it
+/// does not decode.
+pub let read_gltf_with = (
+  path: string,
+  draco: ([]u8, []i64, []bool) -> Maybe<DracoMesh>
+) -> Result<Model, string> => {
+  let bytes = match read_bytes(path) {
+    Some(b) => b,
+    None => return Err("cannot read ${path}"),
+  }
+  let dir = path.parent().unwrap_or(".")
+  parse_gltf_with(
+    bytes,
+    (uri: string) -> Maybe<[]u8> => read_bytes(dir.join(percent_decoded(uri))),
+    draco
+  )
+}
+
 /// A `.gltf`'s or `.glb`'s bytes read into a [Model]; `fetch` gives the bytes of a buffer or
 /// image the file names by a relative URI (a `.glb` or an embedded `.gltf` names none).
 ///
@@ -34,6 +54,22 @@ pub let read_gltf = (path: string) -> Result<Model, string> => {
 pub let parse_gltf = pure (
   bytes: []u8,
   fetch: (string) -> Maybe<[]u8>
+) -> Result<Model, string> => parse(bytes, fetch, no_draco, false)
+
+/// [parse_gltf], with `draco` decoding Draco-compressed primitives as [read_gltf_with]'s does.
+pub let parse_gltf_with = pure (
+  bytes: []u8,
+  fetch: (string) -> Maybe<[]u8>,
+  draco: ([]u8, []i64, []bool) -> Maybe<DracoMesh>
+) -> Result<Model, string> => parse(bytes, fetch, draco, true)
+
+// The model in `bytes`, its Draco-compressed primitives decoded by `draco` where `decodes`
+// (a function, not a field: a pure caller may call a parameter, never a stored value).
+let parse = pure (
+  bytes: []u8,
+  fetch: (string) -> Maybe<[]u8>,
+  draco: ([]u8, []i64, []bool) -> Maybe<DracoMesh>,
+  decodes: bool
 ) -> Result<Model, string> => {
   var text = ""
   var bin: []u8 = []
@@ -59,7 +95,9 @@ pub let parse_gltf = pure (
   }
   for e in field(doc, "extensionsRequired").elements() {
     let name = e.as_text().unwrap_or("")
-    if !SUPPORTED_REQUIRED.contains(name) { return Err("needs ${name}, which is not read here") }
+    if !SUPPORTED_REQUIRED.contains(name) && !(decodes && name == DRACO) {
+      return Err("needs ${name}, which is not read here")
+    }
   }
   var buffers: [][]u8 = []
   for b in field(doc, "buffers").elements() {
@@ -84,7 +122,7 @@ pub let parse_gltf = pure (
   for m in field(doc, "meshes").elements() {
     var prims: []Primitive = []
     for p in field(m, "primitives").elements() {
-      match r.primitive(p) {
+      match r.primitive(p, draco, decodes) {
         Ok(prim) => prims.push(prim),
         Err(why) => return Err(why),
       }
@@ -376,6 +414,9 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_pbrSpecularGlossiness",
 ]
 
+/// The extension a Draco decoder reads.
+const DRACO: string = "KHR_draco_mesh_compression"
+
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
 const CHUNK_JSON: u32 = 1313821514 // "JSON"
 const CHUNK_BIN: u32 = 5130562 // "BIN\0"
@@ -387,15 +428,26 @@ struct Reader {
 }
 
 impl Reader {
-  // A primitive's attributes, decoded.
-  let primitive = pure (self, p: JsonValue) -> Result<Primitive, string> => {
+  // A primitive's attributes, decoded — a Draco-compressed one's by `draco` where `decodes`.
+  let primitive = pure (
+    self,
+    p: JsonValue,
+    draco: ([]u8, []i64, []bool) -> Maybe<DracoMesh>,
+    decodes: bool
+  ) -> Result<Primitive, string> => {
     let attrs = field(p, "attributes")
-    if field(field(p, "extensions"), "KHR_draco_mesh_compression") != JsonNull {
-      return Err("Draco-compressed meshes are not read here")
+    let compressed = field(field(p, "extensions"), DRACO)
+    var unpacked = Unpacked { names: [], values: [], indices: [] }
+    if compressed != JsonNull {
+      if !decodes { return Err("Draco-compressed meshes are not read here") }
+      unpacked = match self.decompressed(attrs, compressed, draco) {
+        Ok(u) => u,
+        Err(why) => return Err(why),
+      }
     }
-    let positions = self.attribute(attrs, "POSITION", 3)
+    let positions = self.value_of(attrs, "POSITION", 3, unpacked)
     let count = positions.len() / 3
-    var colors = self.attribute(attrs, "COLOR_0", 4)
+    var colors = self.value_of(attrs, "COLOR_0", 4, unpacked)
     let color_width = self.width_of(field(attrs, "COLOR_0").as_int().unwrap_or(-1))
     if color_width == 3 { colors = with_alpha(colors) }
     var targets: []MorphTarget = []
@@ -407,7 +459,9 @@ impl Reader {
     }
     let index_at = field(p, "indices").as_int().unwrap_or(-1)
     var indices: []u32 = []
-    if index_at >= 0 {
+    if compressed != JsonNull {
+      indices = unpacked.indices
+    } else if index_at >= 0 {
       indices = self.ints(index_at)
     } else {
       for i in 0..<count { indices.push(u32(i)) }
@@ -430,13 +484,15 @@ impl Reader {
     Ok(Primitive {
       mode: field(p, "mode").as_int().unwrap_or(TRIANGLES),
       positions: positions,
-      normals: self.attribute(attrs, "NORMAL", 3),
-      tangents: self.attribute(attrs, "TANGENT", 4),
-      uv0: self.attribute(attrs, "TEXCOORD_0", 2),
-      uv1: self.attribute(attrs, "TEXCOORD_1", 2),
+      normals: self.value_of(attrs, "NORMAL", 3, unpacked),
+      tangents: self.value_of(attrs, "TANGENT", 4, unpacked),
+      uv0: self.value_of(attrs, "TEXCOORD_0", 2, unpacked),
+      uv1: self.value_of(attrs, "TEXCOORD_1", 2, unpacked),
       colors: colors,
-      joints: self.ints_of(attrs, "JOINTS_0"),
-      weights: self.attribute(attrs, "WEIGHTS_0", 4),
+      joints: if compressed != JsonNull {
+        whole(self.value_of(attrs, "JOINTS_0", 4, unpacked))
+      } else { self.ints_of(attrs, "JOINTS_0") },
+      weights: self.value_of(attrs, "WEIGHTS_0", 4, unpacked),
       indices: indices,
       material: field(p, "material").as_int().unwrap_or(-1),
       min: lo,
@@ -444,6 +500,47 @@ impl Reader {
       targets: targets,
       variant_materials: variant_materials(p),
     })
+  }
+
+  // `KHR_draco_mesh_compression`'s primitive decoded: each attribute it names (by its Draco
+  // id, normalized as its accessor says), and the triangles' corners.
+  let decompressed = pure (
+    self,
+    attrs: JsonValue,
+    ext: JsonValue,
+    draco: ([]u8, []i64, []bool) -> Maybe<DracoMesh>
+  ) -> Result<Unpacked, string> => {
+    var names: []string = []
+    var ids: []i64 = []
+    var normalized: []bool = []
+    for m in field(ext, "attributes").members() {
+      names.push(m.key)
+      ids.push(m.value.as_int().unwrap_or(-1))
+      let at = field(attrs, m.key).as_int().unwrap_or(-1)
+      let accessor = field(self.doc, "accessors").element(at).unwrap_or(JsonNull)
+      normalized.push(field(accessor, "normalized").as_bool().unwrap_or(false))
+    }
+    let bytes = self.view_bytes(field(ext, "bufferView").as_int().unwrap_or(-1))
+    match draco(bytes, ids, normalized) {
+      Some(mesh) =>
+        Ok(Unpacked { names: names, values: mesh.attributes, indices: mesh.indices }),
+      None => Err("a Draco-compressed mesh does not decode"),
+    }
+  }
+
+  // Attribute `name` as floats: the decoder's where the primitive is Draco-compressed and
+  // names it there, else its accessor's ([attribute]).
+  let value_of = pure (
+    self,
+    attrs: JsonValue,
+    name: string,
+    width: i64,
+    unpacked: Unpacked
+  ) -> []f32 => {
+    for k in 0..<unpacked.names.len() {
+      if unpacked.names[k] == name && k < unpacked.values.len() { return unpacked.values[k] }
+    }
+    self.attribute(attrs, name, width)
   }
 
   // An attribute as floats, or empty when the primitive has none (or it is not `width` wide,
@@ -1064,3 +1161,26 @@ let variant_materials = pure (p: JsonValue) -> []i64 => {
   }
   out
 }
+
+// A Draco-compressed primitive's attributes as the decoder gave them, by glTF name, and its
+// triangles' corners; all empty for a primitive read from its accessors.
+struct Unpacked {
+  names: []string,
+  values: [][]f32,
+  indices: []u32,
+}
+
+// Floats that are whole numbers (joint indices, decoded as floats) as integers.
+let whole = pure (values: []f32) -> []u32 => {
+  var out: []u32 = []
+  for v in values { out.push(u32(i64(v.round()))) }
+  out
+}
+
+// The decoder [parse_gltf] passes: none, so a Draco-compressed primitive is refused.
+let no_draco = pure (
+  _bytes: []u8,
+  _ids: []i64,
+  _normalized: []bool
+) -> Maybe<DracoMesh> =>
+  None

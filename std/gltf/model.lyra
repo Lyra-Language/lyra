@@ -33,8 +33,11 @@ module std.gltf
 //! **Cameras** are read as [Model.cameras], which nodes place ([Node.camera]); a camera looks
 //! down its node's -Z, its up the node's +Y ([placed_cameras]).
 //!
-//! **Not read yet**: a morph target's tangent offsets, and Draco or meshopt compression
-//! — a model needing one of the compressions is refused, saying so.
+//! **Draco compression** is read given a decoder ([read_gltf_with], with `bindings.draco`'s
+//! `decode_draco`); without one it is refused, saying so.
+//!
+//! **Not read yet**: a morph target's tangent offsets, and meshopt compression — a model
+//! needing it is refused, saying so.
 
 import std.math.{ Vec3, Quat, Mat4 }
 
@@ -426,6 +429,14 @@ impl Material {
     }
     m
   }
+}
+
+/// A `KHR_draco_mesh_compression` primitive decoded, as a Draco decoder handed to
+/// [read_gltf_with] answers it: its triangles' corners, and each attribute asked for by its
+/// Draco id — in the order asked, its floats point by point (empty where the mesh has none).
+pub struct DracoMesh {
+  indices: []u32,
+  attributes: [][]f32,
 }
 
 /// An image and how it is sampled.

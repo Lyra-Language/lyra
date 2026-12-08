@@ -1,0 +1,71 @@
+@link("lyra-draco")
+module bindings.draco
+//! Draco mesh decoding, over Google's Draco library, for glTF's `KHR_draco_mesh_compression`:
+//! hand [decode_draco] to `std.gltf`'s `read_gltf_with` and a Draco-compressed model opens.
+//!
+//! **The C++ half is a shared library** (`draco.cpp`, built by `build.sh` into
+//! `lib/liblyra-draco.dylib` or `.so`): libdraco is C++, and its runtime — libc++ on macOS,
+//! libstdc++ on Linux — is linked by that library rather than by every program, so
+//! `@link("lyra-draco")` is all a program names. Draco itself is `brew install draco` on
+//! macOS, `libdraco-dev` on Debian.
+//!
+//! **What crosses is plain arrays**: the mesh is decoded once into a handle, its triangles and
+//! the attributes asked for copied into arrays Lyra owns, and the handle freed before
+//! [decode_draco] returns.
+
+import std.ffi
+import std.gltf.{ DracoMesh }
+
+/// A Draco-compressed mesh decoded: its triangles' corners, and attribute `ids[k]` — floats,
+/// point by point, integers scaled to 0–1 where `normalized[k]` — as `attributes[k]` (empty
+/// where the mesh has none by that id). `None` where `bytes` are not a Draco mesh (a point
+/// cloud included) or do not decode.
+pub let decode_draco = (
+  bytes: []u8,
+  ids: []i64,
+  normalized: []bool
+) -> Maybe<DracoMesh> => {
+  let mesh = unsafe { draco_decode(bytes.data(), bytes.len()) }
+  if mesh == nullptr { return None }
+  let points = unsafe { draco_points(mesh) }
+  let faces = unsafe { draco_faces(mesh) }
+  var indices: []u32 = [0; faces * 3]
+  unsafe { draco_indices(mesh, indices.data_mut()) }
+  var attributes: [][]f32 = []
+  for k in 0..<ids.len() {
+    let width = unsafe { draco_components(mesh, ids[k]) }
+    var values: []f32 = [0.0; points * width]
+    let scale = k < normalized.len() && normalized[k]
+    var read = false
+    if width > 0 {
+      read = unsafe { draco_attribute(mesh, ids[k], scale, values.data_mut()) }
+    }
+    attributes.push(if read { values } else { [] })
+  }
+  unsafe { draco_free(mesh) }
+  Some(DracoMesh { indices: indices, attributes: attributes })
+}
+
+// ---------------------------------------------------------------------------------------
+// Foreign declarations: draco.cpp's C functions
+// ---------------------------------------------------------------------------------------
+
+@symbol("lyra_draco_decode")
+unsafe extern draco_decode: (bytes: ^u8, size: i64) -> ^u8
+@symbol("lyra_draco_free")
+unsafe extern draco_free: (mesh: ^u8) -> void
+@symbol("lyra_draco_points")
+unsafe extern draco_points: (mesh: ^u8) -> i64
+@symbol("lyra_draco_faces")
+unsafe extern draco_faces: (mesh: ^u8) -> i64
+@symbol("lyra_draco_indices")
+unsafe extern draco_indices: (mesh: ^u8, out: ^mut u32) -> void
+@symbol("lyra_draco_components")
+unsafe extern draco_components: (mesh: ^u8, id: i64) -> i64
+@symbol("lyra_draco_attribute")
+unsafe extern draco_attribute: (
+  mesh: ^u8,
+  id: i64,
+  normalize: bool,
+  out: ^mut f32
+) -> bool
