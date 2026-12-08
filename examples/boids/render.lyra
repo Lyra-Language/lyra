@@ -1,0 +1,269 @@
+module render
+//! The drawing both boids examples share: the bird, flapping — a mesh for each pose of its
+//! wingbeat — the instance matrix that faces it along a velocity, a tint per boid, and the
+//! instanced draws, one a pose, that put the whole flock on screen. `boids.lyra` (the flock in
+//! `std.ecs` stores) and `plain.lyra` (the same simulation over plain arrays) both draw through
+//! this, so the two differ only in how the flock is kept, not in how it is shown.
+
+import bindings.gpu3d.{
+  Gpu3d,
+  mesh,
+  frame,
+  camera,
+  INSTANCE_FLOATS,
+  UNITS,
+  DOUBLE_SIDED
+}
+import bindings.sdl3.{ Window, window_size, window_pixel_density }
+import std.math.{ Vec3, Mat4 }
+
+/// The view up and down, radians, and the background the flock is cleared to. The background
+/// is black, so a frame's lit pixels are the birds and nothing else.
+const FOVY: f32 = 0.785
+const CLEAR: []f32 = [0.0, 0.0, 0.0, 1.0]
+
+/// How many poses the wingbeat is drawn in: one mesh a pose, each bird drawn with the one its
+/// own phase is at, so the flock flaps out of step while still a draw per pose.
+pub const FLAP_POSES: i64 = 12
+
+/// A wingbeat a second, give or take a bird's own rate.
+const FLAP_HZ: f32 = 2.6
+
+/// The bird in each pose of its wingbeat, pose k a `k / FLAP_POSES` of the way through it.
+pub let bird_meshes = (g: Gpu3d) -> Maybe<[]i64> => {
+  var meshes: []i64 = []
+  for k in 0..<FLAP_POSES {
+    match mesh_of(g, bird_triangles(f32(k) / f32(FLAP_POSES))) {
+      Some(id) => meshes.push(id),
+      None => return None,
+    }
+  }
+  Some(meshes)
+}
+
+/// The pose bird `i` is in at `time` seconds: each bird beats at its own rate, from its own
+/// start, both worked out from its index so a run is the same every time.
+pub let flap_pose = pure (i: i64, time: f32) -> i64 => {
+  let rate = FLAP_HZ * (0.8 + 0.4 * spread(i, 0.618034))
+  let turns = time * rate + spread(i, 0.754878)
+  let through = turns - f32(turns.floor())
+  (through * f32(FLAP_POSES)).floor() % FLAP_POSES
+}
+
+// A number in [0, 1) for bird `i`, by the fractional part of i times an irrational step.
+let spread = pure (i: i64, step: f32) -> f32 => {
+  let x = f32(i) * step
+  x - f32(x.floor())
+}
+
+/// The bird `phase` of the way through a wingbeat, as triangles (three corners and a colour
+/// each): a body pointing +Z, a tail fanned behind it and two wings, each an inner panel hinged
+/// at the shoulder and an outer one at the elbow. The wing is up at the beat's start and down
+/// halfway, its tip lagging the shoulder, so the beat runs out along the wing.
+let bird_triangles = pure (phase: f32) -> []Triangle => {
+  let beat = 6.283185 * phase
+  let shoulder = 0.8 * beat.cos()
+  let elbow = 0.5 * (beat - 0.7).cos()
+  let nose = Vec3 { x: 0.0, y: 0.0, z: 1.4 }
+  let tail = Vec3 { x: 0.0, y: 0.05, z: -0.9 }
+  let right = Vec3 { x: 0.32, y: 0.0, z: 0.15 }
+  let left = Vec3 { x: -0.32, y: 0.0, z: 0.15 }
+  let top = Vec3 { x: 0.0, y: 0.3, z: 0.15 }
+  let bottom = Vec3 { x: 0.0, y: -0.25, z: 0.15 }
+  var out: []Triangle = [
+    Triangle { a: nose, b: right, c: top, shade: 1.0 },
+    Triangle { a: nose, b: top, c: left, shade: 1.0 },
+    Triangle { a: nose, b: left, c: bottom, shade: 1.0 },
+    Triangle { a: nose, b: bottom, c: right, shade: 1.0 },
+    Triangle { a: tail, b: top, c: right, shade: 1.0 },
+    Triangle { a: tail, b: left, c: top, shade: 1.0 },
+    Triangle { a: tail, b: bottom, c: left, shade: 1.0 },
+    Triangle { a: tail, b: right, c: bottom, shade: 1.0 },
+    Triangle {
+      a: Vec3 { x: 0.0, y: 0.05, z: -0.7 },
+      b: Vec3 { x: 0.45, y: 0.05, z: -1.45 },
+      c: Vec3 { x: -0.45, y: 0.05, z: -1.45 },
+      shade: 0.85
+    }
+  ]
+  for t in wing(shoulder, elbow) {
+    out.push(t)
+    out.push(mirrored(t))
+  }
+  out
+}
+
+/// One triangle of the bird, its corners counter-clockwise from the side it faces, and how
+/// light its colour is (the instance's tint times this).
+struct Triangle {
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  shade: f32
+}
+
+/// The right wing (+X), its inner panel turned up by `shoulder` radians about the shoulder's
+/// hinge along the body, and its outer panel by `elbow` more about the elbow's.
+let wing = pure (shoulder: f32, elbow: f32) -> []Triangle => {
+  let hinge = Vec3 { x: 0.25, y: 0.05, z: 0.0 }
+  let root_front = Vec3 { x: 0.25, y: 0.05, z: 0.5 }
+  let root_back = Vec3 { x: 0.25, y: 0.05, z: -0.3 }
+  let elbow_at = hinge + turned(Vec3 { x: 1.05, y: 0.0, z: 0.0 }, shoulder)
+  let elbow_front = Vec3 { x: elbow_at.x, y: elbow_at.y, z: 0.4 }
+  let elbow_back = Vec3 { x: elbow_at.x, y: elbow_at.y, z: -0.4 }
+  let tip = elbow_at + turned(Vec3 { x: 1.15, y: 0.0, z: -0.55 }, shoulder + elbow)
+  [
+    Triangle { a: root_front, b: root_back, c: elbow_back, shade: 0.95 },
+    Triangle { a: root_front, b: elbow_back, c: elbow_front, shade: 0.95 },
+    Triangle { a: elbow_front, b: elbow_back, c: tip, shade: 0.7 }
+  ]
+}
+
+// `v` turned `angle` radians about the Z axis, +X towards +Y.
+let turned = pure (v: Vec3, angle: f32) -> Vec3 => Vec3 {
+  x: v.x * angle.cos() - v.y * angle.sin(),
+  y: v.x * angle.sin() + v.y * angle.cos(),
+  z: v.z
+}
+
+// The triangle across the bird's middle (X negated), wound the other way so it faces the
+// same side.
+let mirrored = pure (t: Triangle) -> Triangle => {
+  let flip = (v: Vec3) -> Vec3 => Vec3 { x: -v.x, y: v.y, z: v.z }
+  Triangle { a: flip(t.a), b: flip(t.c), c: flip(t.b), shade: t.shade }
+}
+
+// `triangles` kept as a mesh, each with its face's normal (flat shaded).
+let mesh_of = (g: Gpu3d, triangles: []Triangle) -> Maybe<i64> => {
+  var vertices: []f32 = []
+  var indices: []u32 = []
+  for t in triangles {
+    let n = (t.b - t.a).cross(t.c - t.a).normalized()
+    for v in [t.a, t.b, t.c] {
+      indices.push(u32(indices.len()))
+      for f in bird_vertex(v, n, t.shade) { vertices.push(f) }
+    }
+  }
+  mesh(g, vertices, indices)
+}
+
+/// One vertex of the bird: `v`, its normal `n`, and grey `shade` — 26 floats, the width a
+/// gpu3d vertex is, the rest unused.
+let bird_vertex = pure (v: Vec3, n: Vec3, shade: f32) -> [26]f32 => #[
+  v.x, v.y, v.z,
+  n.x, n.y, n.z,
+  0.0, 0.0,
+  0.0, 0.0,
+  shade, shade, shade, 1.0,
+  0.0, 0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 0.0,
+  0.0, 0.0, 0.0, 0.0
+]
+
+/// An instance's matrix: sized `scale`, at `pos`, turned so the bird's +Z faces along `dir`.
+/// The basis is right-handed, so it never mirrors the draw's winding.
+pub let facing = pure (pos: Vec3, dir: Vec3, scale: f32) -> Mat4 => {
+  let z = dir.normalized()
+  let hint = if z.y > 0.95 || z.y < -0.95 {
+    Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+  } else {
+    Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+  }
+  let x = hint.cross(z).normalized()
+  let y = z.cross(x)
+  var m: [16]f32 = #[0.0; 16]
+  m[0] = x.x * scale
+  m[1] = x.y * scale
+  m[2] = x.z * scale
+  m[4] = y.x * scale
+  m[5] = y.y * scale
+  m[6] = y.z * scale
+  m[8] = z.x * scale
+  m[9] = z.y * scale
+  m[10] = z.z * scale
+  m[12] = pos.x
+  m[13] = pos.y
+  m[14] = pos.z
+  m[15] = 1.0
+  Mat4 { m: m }
+}
+
+/// A rainbow tint for the `i`th of `n`, the hue walking the spectrum as `i` grows.
+pub let tint = pure (i: i64, n: i64) -> (f32, f32, f32) => {
+  let t = f32(i) / f32(if n > 0 { n } else { 1 })
+  (
+    0.5 + 0.5 * (6.283185 * t).cos(),
+    0.5 + 0.5 * (6.283185 * (t + 0.33)).cos(),
+    0.5 + 0.5 * (6.283185 * (t + 0.67)).cos()
+  )
+}
+
+/// The window's drawing size, in pixels.
+pub let pixel_size = (window: Window) -> (i64, i64) => {
+  let (w, h) = window_size(window)
+  let d = window_pixel_density(window)
+  ((f32(w) * d).round(), (f32(h) * d).round())
+}
+
+/// One frame of the flock: `instances` ([INSTANCE_FLOATS] each, bird `k` the `k`th) sorted by
+/// the pose each bird's wings are in at `time` seconds, and each pose's `meshes` mesh drawn once
+/// for each bird in it — a draw a pose — from `eye`, lit by the frame's default lights.
+pub let draw_frame = (
+  g: Gpu3d,
+  window: Window,
+  meshes: []i64,
+  instances: []f32,
+  time: f32,
+  eye: Vec3
+) -> bool => {
+  let (w, h) = pixel_size(window)
+  let seen = camera(eye, Vec3.zero(), FOVY, w, h)
+  let n = instances.len() / INSTANCE_FLOATS
+  var poses: []i64 = []
+  var counts: []i64 = [0; FLAP_POSES]
+  for k in 0..<n {
+    let p = flap_pose(k, time)
+    poses.push(p)
+    counts[p] += 1
+  }
+  var starts: []i64 = []
+  var next = 0
+  for p in 0..<FLAP_POSES {
+    starts.push(next)
+    next += counts[p]
+  }
+  var sorted: []f32 = [0.0; instances.len()]
+  var filled = starts.slice(0, FLAP_POSES)
+  for k in 0..<n {
+    let at = filled[poses[k]] * INSTANCE_FLOATS
+    for f in 0..<INSTANCE_FLOATS { sorted[at + f] = instances[k * INSTANCE_FLOATS + f] }
+    filled[poses[k]] += 1
+  }
+  var floats: []f32 = []
+  var ints: []i64 = []
+  for p in 0..<FLAP_POSES {
+    if counts[p] > 0 {
+      for f in draw_floats() { floats.push(f) }
+      for i in draw_ints(meshes[p], starts[p], counts[p]) { ints.push(i) }
+    }
+  }
+  frame(g, CLEAR, seen, [], floats, ints, [], sorted)
+}
+
+/// One draw's floats: the identity for its model and normals, and a white lit material.
+let draw_floats = pure () -> []f32 => {
+  var out: []f32 = []
+  for v in Mat4.identity().m { out.push(v) }
+  for v in Mat4.identity().m { out.push(v) }
+  for k in 0..<200 { out.push(if k < 4 { 1.0 } else { 0.0 }) }
+  out
+}
+
+/// One draw's integers: a pose's mesh, no textures, both sides, and its range of instances.
+let draw_ints = pure (bird: i64, first: i64, count: i64) -> []i64 => {
+  var out = [bird, -1, -1, -1, -1, -1, DOUBLE_SIDED, 0]
+  for _ in 0..<UNITS { out.push(-1) }
+  out.push(first)
+  out.push(count)
+  out
+}

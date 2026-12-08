@@ -1,0 +1,331 @@
+// A flock of boids over `std.ecs`, drawn as one instanced draw (`bindings.gpu3d`).
+//
+//   lyrac run examples/boids/boids.lyra            # the flock, in a window
+//   lyrac run examples/boids/boids.lyra -- --check # draw a frame and say it drew
+//   lyrac run examples/boids/boids.lyra -- --bench # time the simulation, no GPU
+//
+// The world is a `std.ecs` world: an `Entities` of slots and a `Store` a kind of component —
+// `positions` and `velocities`. The flock system joins the two stores, so the effect checker
+// sees what it reads and writes, and walks every entity with both. Each boid is drawn as an
+// instance of a bird mesh, turned along its velocity and tinted by its place in the flock, its
+// wings flapping out of step with the rest: a mesh for each pose of the wingbeat, and a draw
+// call a pose for the whole flock.
+//
+// `plain.lyra` beside this is the same simulation over plain arrays, no entities and no
+// stores, to measure what the stores cost: run both with `--bench` and compare the times.
+
+import std.ecs.{ Entities, Store }
+import std.math.{ Vec3 }
+import bindings.gpu3d.{ create, destroy, keep_frames, read }
+import bindings.sdl3.{
+  init,
+  quit,
+  INIT_VIDEO,
+  create_window,
+  destroy_window,
+  poll_event,
+  delay,
+  ticks_ns,
+  Quit,
+  KeyDown,
+  KEY_ESCAPE,
+  KEY_SPACE,
+  WINDOW_RESIZABLE,
+  WINDOW_HIGH_PIXEL_DENSITY
+}
+import render.{ bird_meshes, facing, tint, draw_frame, pixel_size }
+
+/// How many birds, the world's radius, and how far a bird sees.
+const BOIDS: i64 = 250
+const WORLD_RADIUS: f32 = 18.0
+const NEIGHBOR_RADIUS: f32 = 6.0
+const SEPARATION_RADIUS: f32 = 2.5
+
+/// The speed a bird is kept between, and how hard each rule pulls.
+const MAX_SPEED: f32 = 8.0
+const MIN_SPEED: f32 = 3.0
+const SEP_WEIGHT: f32 = 1.2
+const ALI_WEIGHT: f32 = 0.35
+const COH_WEIGHT: f32 = 0.25
+const BOUND_WEIGHT: f32 = 1.5
+
+/// The bird's size in the world, and the step the simulation takes.
+const BIRD_SCALE: f32 = 0.5
+const DT: f32 = 1.0 / 60.0
+
+/// The world: the entities, and a store of where each is and a store of how it moves.
+struct World {
+  entities: Entities,
+  positions: Store<Vec3>,
+  velocities: Store<Vec3>
+}
+
+let main = () -> u8 => {
+  let args = arguments()
+  if args.any((a) => a == "--bench") { return bench() }
+  run(args.any((a) => a == "--check"))
+}
+
+/// An empty world.
+let new_world = pure () -> World => World {
+  entities: Entities.new(),
+  positions: Store.new(),
+  velocities: Store.new()
+}
+
+/// Seeds `n` birds into `w`, each at a seeded-random place and heading, so a run is the same
+/// every time.
+let spawn_flock = (w: mut World, n: i64, seed: u64) -> void => {
+  var rng = Rng.seeded(seed)
+  for _ in 0..<n {
+    let e = w.entities.spawn()
+    let p = Vec3 {
+      x: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
+      y: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
+      z: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5)
+    }
+    let heading = Vec3 {
+      x: rand_range(rng, -1.0, 1.0),
+      y: rand_range(rng, -1.0, 1.0),
+      z: rand_range(rng, -1.0, 1.0)
+    }
+    w.positions.insert(e, p)
+    w.velocities.insert(e, heading.normalized().scaled(MAX_SPEED * 0.5))
+  }
+}
+
+/// One step of the flock: every bird with a place and a velocity, steered by the birds it
+/// sees. Separation pushes off the close, alignment matches the neighbours' heading, cohesion
+/// draws toward their middle, and a bird past the world's edge is pulled back. The step reads
+/// the stores as they are and writes each bird's own place and velocity back, so a join may
+/// walk a store it is writing.
+let flock = (w: mut World, dt: f32) -> void => {
+  let n = w.positions.len()
+  let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
+  for (_, pi, vi) in w.positions.join(w.velocities) {
+    let pos = w.positions.values[pi]
+    let vel = w.velocities.values[vi]
+    var sep = Vec3.zero()
+    var ali = Vec3.zero()
+    var coh = Vec3.zero()
+    var seen = 0
+    var close = 0
+    for k in 0..<n {
+      if k == pi { continue }
+      let other = w.positions.values[k]
+      let d = other - pos
+      let dist2 = d.dot(d)
+      if dist2 < neighbor2 && dist2 > 0.0 {
+        let vk = w.velocities.place_of(w.positions.owners[k])
+        if vk >= 0 {
+          seen += 1
+          ali = ali + w.velocities.values[vk]
+          coh = coh + other
+          if dist2 < SEPARATION_RADIUS * SEPARATION_RADIUS {
+            sep = sep + d.scaled(-1.0 / d.length())
+            close += 1
+          }
+        }
+      }
+    }
+    var steer = Vec3.zero()
+    if seen > 0 {
+      steer = steer + (ali.scaled(1.0 / f32(seen)) - vel).scaled(ALI_WEIGHT)
+      steer = steer + (coh.scaled(1.0 / f32(seen)) - pos).normalized().scaled(COH_WEIGHT)
+    }
+    if close > 0 { steer = steer + sep.scaled(SEP_WEIGHT) }
+    let r = pos.length()
+    if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
+    var v = vel + steer.scaled(dt)
+    let speed = v.length()
+    if speed > MAX_SPEED { v = v.scaled(MAX_SPEED / speed) }
+    if speed > 0.0 && speed < MIN_SPEED { v = v.scaled(MIN_SPEED / speed) }
+    w.velocities.values[vi] = v
+    w.positions.values[pi] = pos + v.scaled(dt)
+  }
+}
+
+/// The frame's instances: a matrix and a tint per bird, facing along its velocity.
+let build_instances = pure (w: World) -> []f32 => {
+  var out: []f32 = []
+  let n = w.positions.len()
+  for k in 0..<n {
+    let pos = w.positions.values[k]
+    let vk = w.velocities.place_of(w.positions.owners[k])
+    let vel = if vk >= 0 { w.velocities.values[vk] } else { Vec3.zero() }
+    for f in facing(pos, vel, BIRD_SCALE).m { out.push(f) }
+    let (r, g, b) = tint(k, n)
+    out.push(r)
+    out.push(g)
+    out.push(b)
+    out.push(1.0)
+  }
+  out
+}
+
+/// The simulation without a window: seed a flock, step it, and say how long the steps took
+/// and where the flock ended up. The same seed gives the same end, so two runs of one of the
+/// two examples agree here.
+let bench = () -> u8 => {
+  var w = new_world()
+  spawn_flock(w, BOIDS, 7)
+  let start = ticks_ns()
+  var steps = 0
+  while steps < 600 {
+    flock(w, DT)
+    steps += 1
+  }
+  let elapsed = ticks_ns() - start
+  println("boids ${BOIDS} steps ${steps} time ${elapsed}ns centroid ${centroid(w)}")
+  0
+}
+
+/// Where the flock's middle is after the steps, to three decimals — a run's fingerprint.
+let centroid = pure (w: World) -> string => {
+  let n = w.positions.len()
+  var sx: f32 = 0.0
+  var sy: f32 = 0.0
+  var sz: f32 = 0.0
+  for k in 0..<n {
+    let p = w.positions.values[k]
+    sx += p.x
+    sy += p.y
+    sz += p.z
+  }
+  "${f64(sx / f32(n)).to_fixed(3)},${f64(sy / f32(n)).to_fixed(3)},${f64(sz / f32(n)).to_fixed(3)}"
+}
+
+/// The windowed half: open a window and a renderer, seed the flock, and fly it until asked
+/// to stop. `--check` steps the flock, draws one frame, reads it back and says whether it drew
+/// anything, then stops; without a GPU it says it was skipped and stops.
+let run = (check: bool) -> u8 => {
+  if !init(INIT_VIDEO) {
+    println("skipped: no video")
+    return 0
+  }
+  let window = match create_window(
+    "boids",
+    960,
+    600,
+    WINDOW_RESIZABLE | WINDOW_HIGH_PIXEL_DENSITY
+  ) {
+    Some(w) => w,
+    None => {
+      quit()
+      println("skipped: no window")
+      return 0
+    },
+  }
+  let g = match create(window) {
+    Some(g) => g,
+    None => {
+      destroy_window(window)
+      quit()
+      println("skipped: no GPU")
+      return 0
+    },
+  }
+  let birds = match bird_meshes(g) {
+    Some(b) => b,
+    None => {
+      destroy(g)
+      destroy_window(window)
+      quit()
+      println("no mesh")
+      return 1
+    },
+  }
+  var w = new_world()
+  spawn_flock(w, BOIDS, 7)
+  if check { keep_frames(g, true) }
+  var angle: f32 = 0.6
+  var paused = false
+  var running = true
+  var drawn = 0
+  var steps = 0
+  while running {
+    loop {
+      match poll_event() {
+        Some(e) => match e {
+          Quit => { running = false },
+          KeyDown(k) => {
+            if k == KEY_ESCAPE {
+              running = false
+            } else if k == KEY_SPACE {
+              paused = !paused
+            }
+          },
+          _ => {},
+        },
+        None => break,
+      }
+    }
+    if !paused {
+      steps += 1
+      flock(w, DT)
+      if check {
+        drawn += 1
+        if drawn >= 60 {
+          let (pw, ph) = pixel_size(window)
+          let instances = build_instances(w)
+          let eye = orbit(angle)
+          if !draw_frame(g, window, birds, instances, f32(steps) * DT, eye) {
+            println("check: the frame would not draw")
+            destroy(g)
+            destroy_window(window)
+            quit()
+            return 1
+          }
+          match read(g, pw * ph * 4) {
+            Some((w2, h2, px)) => {
+              var lit = 0
+              for p in px { if p & 0xFFFFFF != 0 { lit += 1 } }
+              println(if lit > 0 { "boids ok ${w2}x${h2} ${lit} pixels" } else { "boids: the frame was empty" })
+              destroy(g)
+              destroy_window(window)
+              quit()
+              return if lit > 0 { 0 } else { 1 }
+            },
+            None => {
+              println("check: no frame")
+              destroy(g)
+              destroy_window(window)
+              quit()
+              return 1
+            },
+          }
+        }
+      }
+    }
+    if !check {
+      let instances = build_instances(w)
+      let eye = orbit(angle)
+      if !draw_frame(g, window, birds, instances, f32(steps) * DT, eye) { delay(16) }
+      delay(16)
+    }
+    angle += 0.004
+  }
+  destroy(g)
+  destroy_window(window)
+  quit()
+  0
+}
+
+/// The camera, circling the flock: out to the side, a little above, looking at the middle.
+let orbit = pure (angle: f32) -> Vec3 => Vec3 {
+  x: 50.0 * angle.cos(),
+  y: 14.0,
+  z: 50.0 * angle.sin()
+}
+
+/// One uniform draw from `lo` to `hi`, from a seeded generator.
+let rand_range = (rng: mut Rng, lo: f32, hi: f32) -> f32 => {
+  let u = f32(rng.next_u64() >> 40) / 16777216.0
+  lo + (hi - lo) * u
+}
+
+/// The program's own arguments, without its name.
+let arguments = () -> []string => {
+  let all = program_args()
+  if all.len() <= 1 { [] } else { all.slice(1, all.len()) }
+}

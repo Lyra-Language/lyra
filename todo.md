@@ -607,9 +607,11 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 
 ## Standard library and bindings
 
-- **[PARTIAL 12/08] `std.ecs`** — entities with generations and sparse-set stores, `join`/`join3`
-  over `gen` (no allocation; a store written while a join walks it); `ecs_test.go`. Next: boids
-  (`examples/boids` on `bindings.gpu3d`'s instancing, and a plain-array twin to measure it).
+- **[DONE 12/08] `std.ecs`** — entities with generations and sparse-set stores, `join`/`join3`
+  over `gen` (no allocation; a store written while a join walks it); `ecs_test.go`. The boids
+  example exercises it (`examples/boids`): flapping birds, a draw per wingbeat pose through
+  `bindings.gpu3d`'s instancing, and a plain-array twin (`plain.lyra`) to measure the stores'
+  cost (`boids_test.go`).
 - **[DONE 12/08] `bindings.gpu3d` draws instances** — a draw's last two ints name its range of
   the frame's instances (a matrix and a tint each), drawn in one call; `gpu3d_instances_test.go`.
   Checked on Metal only: this Mac has no Vulkan driver, so it is unchecked on Vulkan.

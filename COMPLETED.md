@@ -9,6 +9,30 @@ Newest first.
 
 ## Dated log
 
+### 12/08/26 — A flock of boids, the same in stores and in arrays
+
+`examples/boids` gives `std.ecs` something to move: 250 boids, each a place and a velocity in
+its own store, steered by separation, alignment and cohesion and kept inside a world, drawn
+through `bindings.gpu3d`'s instancing, each bird an instance turned along its velocity and tinted
+by its place in the flock.
+
+**The birds flap, out of step, with no shader change.** Every instance of a draw shares its
+mesh, so one flapping mesh would beat the whole flock in unison. Instead the wingbeat is twelve
+meshes, one a pose (wings hinged at the shoulder and the elbow, the tip lagging), and each bird
+is drawn with the pose its own phase is at — a rate and a start worked out from its index.
+`render.draw_frame` sorts the frame's instances by pose, a draw a pose: twelve calls for the
+flock, whatever its size. Flapping is drawing only, so the simulation and its fingerprint are
+untouched.
+
+The drawing is `examples/boids/render.lyra`, shared so the two examples differ only in how the
+flock is kept. `boids.lyra` keeps it in `std.ecs` stores; `plain.lyra` is the twin, the same
+rules over two plain `[]Vec3` arrays, to measure what the stores cost. A store keeps a bird's
+place and velocity at the same index, so the join walks the arrays' order and does their
+arithmetic: the two flocks end in the same place, and the centroid after the steps is a run's
+fingerprint — `boids_test.go` checks the twins agree on it and that each agrees with itself run
+again. `--bench` times the simulation with no GPU, so the measurement runs anywhere; `--check`
+draws a frame and reads the birds back.
+
 ### 12/08/26 — A landed craft takes off from where its planet has it now
 
 With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where
