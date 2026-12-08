@@ -265,6 +265,9 @@ a `--shot` for it.
   a pixel wide — SDL_GPU sets no line width. Points are 3 pixels on Metal but 1 on Vulkan,
   which draws larger ones only where the device's `largePoints` is enabled, and SDL does not
   say. Lines and points with no normals are drawn unlit: there is no face to shade flat by.
+- **L toggles two lightings** (12/07): the viewer's lights and the environment (which carries
+  the file's lights too). The file's lights alone and the all-unlit step are gone from it —
+  neither ever looked good; `--own-lights` keeps the first for a shot.
 - **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
   refused.
 

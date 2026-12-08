@@ -14,9 +14,8 @@ module main
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
 //! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an
 //! animated model, every clip at once as the Khronos viewer plays them — the arrow keys step
-//! between one clip alone and back — L steps the lighting from the viewer's own to the file's lights
-//! alone (`KHR_lights_punctual`, where it has any) to an environment map (image-based lighting,
-//! with the file's lights) to none (each material shown unlit), - and = take the environment's
+//! between one clip alone and back — L toggles the lighting between the viewer's own and an
+//! environment map (image-based lighting, with the file's `KHR_lights_punctual` lights), - and = take the environment's
 //! exposure down and up half a stop from its own (which brings its mean light to the viewer's
 //! lights'; `--exposure` is stops from there for a shot), C steps from the viewer's
 //! camera through the file's own (glTF's `cameras`, each where its node puts it, moving with an
@@ -391,44 +390,22 @@ let pose_at = pure (o: ref Opened, clip: i64, time: f32) -> Pose =>
 let worlds_at = pure (o: ref Opened, clip: i64, time: f32) -> []Mat4 =>
   o.model.world_matrices(pose_at(o, clip, time))
 
-/// The viewer's ways of lighting a model, which L steps through.
+/// The viewer's ways of lighting a model: L toggles between its own lights and the environment;
+/// the file's lights alone are `--own-lights`, for a shot.
 const VIEWER_LIGHTS: i64 = 0
 const FILE_LIGHTS: i64 = 1
 const ENVIRONMENT: i64 = 2
-const NO_LIGHTS: i64 = 3
 
-/// The lighting after `now`: the file's own only where it has some, the environment only where
-/// one was read.
-let next_lighting = pure (
-  now: i64,
-  file_has_lights: bool,
-  has_environment: bool
-) -> i64 => {
-  var next = (now + 1) % 4
-  if next == FILE_LIGHTS && !file_has_lights { next = ENVIRONMENT }
-  if next == ENVIRONMENT && !has_environment { next = NO_LIGHTS }
-  next
-}
+/// The lighting L turns to from `now`: the environment from the viewer's lights where one was
+/// read, else the viewer's lights.
+let next_lighting = pure (now: i64, has_environment: bool) -> i64 =>
+  if now == VIEWER_LIGHTS && has_environment { ENVIRONMENT } else { VIEWER_LIGHTS }
 
-/// How [draw_model] lights a model the viewer lights as `lighting` says (an unlit one is drawn
-/// unlit by its materials, [unlit], under any).
+/// How [draw_model] lights a model the viewer lights as `lighting` says.
 let lighting_of = pure (lighting: i64) -> Lighting =>
   if lighting == FILE_LIGHTS {
     FileLights
   } else if lighting == ENVIRONMENT { EnvironmentLight } else { ViewerLights }
-
-/// Whether the model open has lights of its own.
-let has_lights = pure (opened: Maybe<Opened>) -> bool => match opened {
-  Some(o) => o.model.lights.len() > 0,
-  None => false,
-}
-
-/// `pose` with every material unlit, for drawing without the viewer's lights.
-let unlit = pure (pose: Pose) -> Pose => {
-  var materials = [...pose.materials]
-  for i in 0..<materials.len() { materials[i].unlit = true }
-  Pose { pose | materials: materials }
-}
 
 /// The camera floats for a window of `width` × `height` pixels, the camera `moved` from the
 /// reference's place (its eye and what it looks at alike, so it never turns: turning is the
@@ -501,7 +478,7 @@ struct Viewing {
   playing: bool,
   /// Seconds played: into the clip, or for [CLIP_ALL] the clock every clip is played at.
   time: f32,
-  /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS], [ENVIRONMENT] or [NO_LIGHTS].
+  /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS] or [ENVIRONMENT].
   lighting: i64,
   /// The file's camera it is seen through, -1 for the viewer's own.
   camera: i64,
@@ -600,15 +577,12 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
               v.stops = stops
               v.variant = variant
             } else if k == KEY_L {
-              v.lighting = next_lighting(v.lighting, has_lights(opened), has_environment)
-              println(match v.lighting {
-                0 => "lit by the viewer's lights",
-                1 => "lit by the file's own lights alone",
-                2 => if own_environment {
+              v.lighting = next_lighting(v.lighting, has_environment)
+              println(if v.lighting == ENVIRONMENT {
+                if own_environment {
                   "lit by the file's own environment (and its lights)"
-                } else { "lit by the environment (and the file's own lights)" },
-                _ => "unlit",
-              })
+                } else { "lit by the environment (and the file's own lights)" }
+              } else { "lit by the viewer's lights" })
             } else if k == KEY_MINUS || k == KEY_EQUALS {
               v.stops += if k == KEY_EQUALS { EXPOSURE_STEP } else { -EXPOSURE_STEP }
               exposure(g, v.stops)
@@ -734,9 +708,7 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
         }
         let (w, h) = pixel_size(window)
         let framed = view_framing(o, v.camera, v.yaw, v.pitch, v.zoom)
-        let posed = if v.lighting == NO_LIGHTS {
-          unlit(pose_at(o, v.clip, v.time))
-        } else { pose_at(o, v.clip, v.time) }
+        let posed = pose_at(o, v.clip, v.time)
         if !draw_model(
           g,
           o.model,
