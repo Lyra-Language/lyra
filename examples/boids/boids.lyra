@@ -18,6 +18,7 @@
 // stores, to measure what the stores cost: run both with `--bench` and compare the times.
 
 import std.ecs.{ Entities, Store }
+import grid.{ Grid }
 import std.math.{ Vec3 }
 import bindings.gpu3d.{ create, destroy, keep_frames, read }
 import bindings.sdl3.{
@@ -138,13 +139,21 @@ let spawn_flock = (w: mut World, n: i64, seed: u64) -> void => {
 }
 
 /// One step of the flock: every bird, steered by the birds it sees and the hunters near it.
+/// The birds it may see are those in the cubes round it of a [Grid] of the flock as the step
+/// began, each read as it is now.
 /// Separation pushes off the close, alignment matches the neighbours' heading, cohesion draws
 /// toward their middle, a hunter near drives it away, and a bird past the world's edge is
 /// pulled back. The step reads the stores as they are and writes each bird's own place and
 /// velocity back, so a join may walk a store it is writing.
 let flock = (w: mut World, dt: f32) -> void => {
-  let n = w.positions.len()
   let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
+  var points: []Vec3 = []
+  var places: []i64 = []
+  for (_, _, pi) in w.boids.join(w.positions) {
+    points.push(w.positions.values[pi])
+    places.push(pi)
+  }
+  let cells = Grid.of(points, NEIGHBOR_RADIUS, WORLD_RADIUS * 2.0)
   for (_, _, pi, vi) in w.boids.join3(w.positions, w.velocities) {
     let pos = w.positions.values[pi]
     let vel = w.velocities.values[vi]
@@ -153,10 +162,10 @@ let flock = (w: mut World, dt: f32) -> void => {
     var coh = Vec3.zero()
     var seen = 0
     var close = 0
-    for k in 0..<n {
+    for m in cells.near(pos) {
+      let k = places[m]
       if k == pi { continue }
       let owner = w.positions.owners[k]
-      if !w.boids.has(owner) { continue }
       let other = w.positions.values[k]
       let d = other - pos
       let dist2 = d.dot(d)

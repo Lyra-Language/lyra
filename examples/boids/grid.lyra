@@ -1,0 +1,78 @@
+module grid
+//! A uniform grid of points, for finding the points near one without looking at every point:
+//! the boids examples' neighbours. Space is cut into cubes `size` across, `reach` either way of
+//! the middle, and each point is sorted into its cube; the points near one are then the
+//! points in its cube and the 26 round it. A point past `reach` is put in the nearest cube at
+//! the edge, so points beside each other stay in cubes beside each other — none is missed,
+//! though a crowded edge cube may hold more than it would.
+//!
+//! The grid is built by a counting sort — how many points each cube holds, where each cube's
+//! run starts, then each point into its cube's run — so it is three flat arrays, and a cube's
+//! points come in the order they were given. Both boids examples build theirs in their birds'
+//! order, so they meet their neighbours in the same order and do the same arithmetic.
+
+import std.math.{ Vec3 }
+
+/// Points sorted into cubes: cube `c`'s points are `members[starts[c]..<starts[c + 1]]`, each
+/// a point's index in the array the grid was built from.
+pub struct Grid {
+  size: f32,
+  reach: f32,
+  side: i64,
+  starts: []i64,
+  members: []i64
+}
+
+impl Grid {
+  /// `points` sorted into cubes `size` across, covering `reach` either way of the middle.
+  pub let of = pure (points: []Vec3, size: f32, reach: f32) -> Grid => {
+    let side = i64((2.0 * reach / size).ceil()).max(1)
+    var grid = Grid { size: size, reach: reach, side: side, starts: [], members: [] }
+    let cubes = side * side * side
+    var counts: []i64 = [0; cubes]
+    var cube_of: []i64 = []
+    for p in points {
+      let c = grid.cube(grid.cell(p.x), grid.cell(p.y), grid.cell(p.z))
+      cube_of.push(c)
+      counts[c] += 1
+    }
+    var at = 0
+    for c in 0..<cubes {
+      grid.starts.push(at)
+      at += counts[c]
+    }
+    grid.starts.push(at)
+    var next = grid.starts.slice(0, cubes)
+    grid.members = [0; points.len()]
+    for k in 0..<points.len() {
+      let c = cube_of[k]
+      grid.members[next[c]] = k
+      next[c] += 1
+    }
+    grid
+  }
+
+  /// The points in `p`'s cube and the 26 round it, by their index in the array the grid was
+  /// built from: every point within `size` of `p`, and some further.
+  pub let near = pure gen (self, p: Vec3) -> Seq<i64> => {
+    let x = self.cell(p.x)
+    let y = self.cell(p.y)
+    let z = self.cell(p.z)
+    for cz in (z - 1).max(0)..<(z + 2).min(self.side) {
+      for cy in (y - 1).max(0)..<(y + 2).min(self.side) {
+        for cx in (x - 1).max(0)..<(x + 2).min(self.side) {
+          let c = self.cube(cx, cy, cz)
+          for m in self.starts[c]..<self.starts[c + 1] { yield self.members[m] }
+        }
+      }
+    }
+  }
+
+  // The cell along one axis holding coordinate `v`, the edge's for one past `reach`.
+  let cell = pure (self, v: f32) -> i64 =>
+    ((v + self.reach) / self.size).floor().clamp(0, self.side - 1)
+
+  // The cube at cells (`x`, `y`, `z`).
+  let cube = pure (self, x: i64, y: i64, z: i64) -> i64 =>
+    (z * self.side + y) * self.side + x
+}

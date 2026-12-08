@@ -42,6 +42,16 @@ and velocity stores. **A catch eats nothing**: removing a bird swap-removes it i
 whose orders then part from the plain arrays', and the twins would no longer do the same
 arithmetic. The fingerprint is now the catches and the centroid, and the test requires a catch.
 
+**A bird looks only at the cubes round it** (`examples/boids/grid.lyra`, shared by the twins):
+the flock's places sorted, by a counting sort, into cubes as wide as a bird sees, a bird's
+neighbours then the 27 cubes round its own. A place past the grid goes in the nearest edge cube,
+so neighbours stay in cubes beside each other — checked against every pair of 2,000 points, none
+missed. Both twins fill the grid in their birds' order and walk it the same way, so they still
+agree; the sums' order changed, and the end with it only in the seventh decimal. At 250 birds
+it buys the arrays nothing (50 ms for 600 steps at -O2, before and after): the flock is dense
+enough that the cubes round a bird hold much of it. The stores' time halved (124 to 66 ms),
+mostly because a grid of birds alone asks no more whether each entity is a bird.
+
 ### 12/08/26 — A landed craft takes off from where its planet has it now
 
 With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where

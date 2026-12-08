@@ -14,6 +14,7 @@
 // flock ends in the same place and the two are measured on the same work.
 
 import std.math.{ Vec3 }
+import grid.{ Grid }
 import bindings.gpu3d.{ create, destroy, keep_frames, read }
 import bindings.sdl3.{
   init,
@@ -125,6 +126,8 @@ let spawn_flock = (f: mut Flock, n: i64, seed: u64) -> void => {
 }
 
 /// One step of the flock: every bird, steered by the birds it sees and the hunters near it.
+/// The birds it may see are those in the cubes round it of a [Grid] of the flock as the step
+/// began, each read as it is now.
 /// Separation pushes off the close, alignment matches the neighbours' heading, cohesion draws
 /// toward their middle, a hunter near drives it away, and a bird past the world's edge is
 /// pulled back. The step reads the arrays as they are and writes each bird's own place and
@@ -132,6 +135,7 @@ let spawn_flock = (f: mut Flock, n: i64, seed: u64) -> void => {
 let flock = (f: mut Flock, dt: f32) -> void => {
   let n = f.positions.len()
   let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
+  let cells = Grid.of(f.positions, NEIGHBOR_RADIUS, WORLD_RADIUS * 2.0)
   for i in 0..<n {
     let pos = f.positions[i]
     let vel = f.velocities[i]
@@ -140,7 +144,7 @@ let flock = (f: mut Flock, dt: f32) -> void => {
     var coh = Vec3.zero()
     var seen = 0
     var close = 0
-    for k in 0..<n {
+    for k in cells.near(pos) {
       if k == i { continue }
       let other = f.positions[k]
       let d = other - pos
