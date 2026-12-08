@@ -1,0 +1,255 @@
+module std.ecs
+//! An entity–component store: things in a game as numbers, and what each one has kept apart
+//! by kind, a store a kind.
+//!
+//! ```
+//! import std.ecs.{ Entities, Store }
+//!
+//! struct World {
+//!   entities: Entities,
+//!   places: Store<Vec3>,
+//!   speeds: Store<Vec3>,
+//! }
+//!
+//! var w = World { entities: Entities.new(), places: Store.new(), speeds: Store.new() }
+//! let boid = w.entities.spawn()
+//! w.places.insert(boid, Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+//! w.speeds.insert(boid, Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+//!
+//! for (_, p, s) in w.places.join(w.speeds) {    // every entity with both
+//!   w.places.values[p] = w.places.values[p] + w.speeds.values[s]
+//! }
+//! ```
+//!
+//! **An [Entity] is a slot and a generation.** [Entities] hands slots out and takes them back;
+//! a slot given out again has a new generation, so an `Entity` kept past its despawn is
+//! *stale* — [Entities.is_alive] says so, and no [Store] finds it.
+//!
+//! **A [Store] is a sparse set** (EnTT's): its values side by side in `values`, whose
+//! entity each is in `owners`, and for every slot where its value is in `places`. Walking a
+//! store is walking an array, a kind's values apart from every other kind's; finding one
+//! entity's is two reads. Removing moves the last value into the hole, so a store stays
+//! packed and its order is not the order of insertion.
+//!
+//! **The game declares its world**: a struct with a store a kind of component, and its
+//! systems are functions taking the stores they use — so the effect checker sees what each
+//! reads and writes. Despawning an entity is the world's to do: [Entities.despawn], and
+//! [Store.remove] from each store it may be in.
+//!
+//! **Do not remove from a store while joining it**: removing moves its last value, which the
+//! walk may already have passed. Collect what to despawn, then despawn after the walk.
+
+/// A thing in a game: its slot in [Entities], and that slot's generation when it was given
+/// out. Two entities are the same thing only if both are equal.
+pub struct Entity {
+  /// The slot: an index into every store's `places`.
+  index: i64,
+  /// How many times the slot had been given back before this entity had it.
+  generation: i64,
+}
+
+/// No entity: what [Store.entity_at] would answer past the end, and a field's value before it
+/// names one. [Entities] never gives it out.
+pub const NO_ENTITY: Entity = Entity { index: -1, generation: -1 }
+
+/// The entities in play, and the slots free for the next.
+pub struct Entities {
+  /// Each slot's generation: its current entity's, or, for a free slot, the next one's.
+  generations: []i64,
+  /// Whether each slot's entity is in play.
+  living: []bool,
+  /// Slots given back, the last given back first out; the first `free_count` are free.
+  free: []i64,
+  /// How many of `free` are free slots.
+  free_count: i64,
+  /// How many entities are in play.
+  count: i64,
+}
+
+impl Entities {
+  /// No entities.
+  pub let new = pure () -> Entities => Entities {
+    generations: [],
+    living: [],
+    free: [],
+    free_count: 0,
+    count: 0,
+  }
+
+  /// A new entity: a slot given back, if there is one, else a new slot.
+  pub let spawn = det (self: mut) -> Entity => {
+    self.count += 1
+    if self.free_count > 0 {
+      self.free_count -= 1
+      let index = self.free[self.free_count]
+      self.living[index] = true
+      return Entity { index: index, generation: self.generations[index] }
+    }
+    let index = self.generations.len()
+    self.generations.push(0)
+    self.living.push(true)
+    Entity { index: index, generation: 0 }
+  }
+
+  /// Takes `e` out of play, its slot free for another with a new generation; answers whether
+  /// it was in play. Its components are the world's to remove.
+  pub let despawn = det (self: mut, e: Entity) -> bool => {
+    if !self.is_alive(e) { return false }
+    self.living[e.index] = false
+    self.generations[e.index] += 1
+    if self.free_count < self.free.len() {
+      self.free[self.free_count] = e.index
+    } else {
+      self.free.push(e.index)
+    }
+    self.free_count += 1
+    self.count -= 1
+    true
+  }
+
+  /// Whether `e` is in play: spawned, and not despawned since.
+  pub let is_alive = pure noalloc (self, e: Entity) -> bool =>
+    e.index >= 0 &&
+    e.index < self.generations.len() &&
+    self.living[e.index] &&
+    self.generations[e.index] == e.generation
+
+  /// How many entities are in play.
+  pub let len = pure noalloc (self) -> i64 => self.count
+}
+
+/// One kind of component: a value of `c` for each entity that has one.
+pub struct Store<c> {
+  /// The values, packed: the first `count` are the store's, in no order. A system reads
+  /// and writes them here, by a place [join] or [Store.place_of] gave it.
+  values: []c,
+  /// Whose each value is: `owners[k]` has `values[k]`.
+  owners: []Entity,
+  /// For each slot, where its value is in `values`, or -1 for none.
+  places: []i64,
+  /// How many values the store holds.
+  count: i64,
+}
+
+impl Store<c> {
+  /// An empty store.
+  pub let new = pure () -> Store<c> =>
+    Store { values: [], owners: [], places: [], count: 0 }
+
+  /// Gives `e` the value `v`, replacing what it had.
+  pub let insert<c> = det (self: mut, e: Entity, v: c) -> void => {
+    let found = self.place_of(e)
+    if found >= 0 {
+      self.values[found] = v
+      return
+    }
+    while self.places.len() <= e.index { self.places.push(-1) }
+    let place = self.count
+    if place < self.values.len() {
+      self.values[place] = v
+      self.owners[place] = e
+    } else {
+      self.values.push(v)
+      self.owners.push(e)
+    }
+    self.places[e.index] = place
+    self.count += 1
+  }
+
+  /// Takes `e`'s value away, answering whether it had one. The last value moves into its
+  /// place.
+  pub let remove<c> = det noalloc (self: mut, e: Entity) -> bool => {
+    let place = self.place_of(e)
+    if place < 0 { return false }
+    let last = self.count - 1
+    if place != last {
+      let moved = self.owners[last]
+      self.values[place] = self.values[last]
+      self.owners[place] = moved
+      self.places[moved.index] = place
+    }
+    self.places[e.index] = -1
+    self.owners[last] = NO_ENTITY
+    self.count = last
+    true
+  }
+
+  /// Where `e`'s value is in `values`, or -1 when it has none — a stale entity has none.
+  pub let place_of<c> = pure noalloc (self, e: Entity) -> i64 => {
+    if e.index < 0 || e.index >= self.places.len() { return -1 }
+    let place = self.places[e.index]
+    if place < 0 || self.owners[place] != e { return -1 }
+    place
+  }
+
+  /// Whether `e` has a value here.
+  pub let has<c> = pure noalloc (self, e: Entity) -> bool => self.place_of(e) >= 0
+
+  /// `e`'s value, if it has one.
+  pub let get<c> = pure noalloc (self, e: Entity) -> Maybe<c> => {
+    let place = self.place_of(e)
+    if place < 0 { None } else { Some(self.values[place]) }
+  }
+
+  /// How many values the store holds.
+  pub let len<c> = pure noalloc (self) -> i64 => self.count
+
+  /// Whose the value at `place` is, or [NO_ENTITY] past the store's values.
+  pub let entity_at<c> = pure noalloc (self, place: i64) -> Entity =>
+    if place >= 0 && place < self.count { self.owners[place] } else { NO_ENTITY }
+
+  /// Every entity with a value here, and where it is: walk it with
+  /// `for (e, k) in store.each() { … store.values[k] … }`.
+  pub let each<c> = pure gen (self) -> Seq<(Entity, i64)> => {
+    for k in 0..<self.count { yield (self.owners[k], k) }
+  }
+
+  /// Every entity with a value in both stores, and where each is: `(e, in_self, in_other)`.
+  /// The smaller store is walked and the other asked, so its order is the smaller's.
+  pub let join<c, d> = pure gen (self, other: Store<d>) -> Seq<(Entity, i64, i64)> => {
+    if self.count <= other.count {
+      for k in 0..<self.count {
+        let e = self.owners[k]
+        let there = other.place_of(e)
+        if there >= 0 { yield (e, k, there) }
+      }
+    } else {
+      for k in 0..<other.count {
+        let e = other.owners[k]
+        let here = self.place_of(e)
+        if here >= 0 { yield (e, here, k) }
+      }
+    }
+  }
+
+  /// Every entity with a value in all three stores, and where each is:
+  /// `(e, in_self, in_second, in_third)`. The smallest store is walked.
+  pub let join3<c, d, f> = pure gen (
+    self,
+    second: Store<d>,
+    third: Store<f>,
+  ) -> Seq<(Entity, i64, i64, i64)> => {
+    if self.count <= second.count && self.count <= third.count {
+      for k in 0..<self.count {
+        let e = self.owners[k]
+        let b = second.place_of(e)
+        let c3 = third.place_of(e)
+        if b >= 0 && c3 >= 0 { yield (e, k, b, c3) }
+      }
+    } else if second.count <= third.count {
+      for k in 0..<second.count {
+        let e = second.owners[k]
+        let a = self.place_of(e)
+        let c3 = third.place_of(e)
+        if a >= 0 && c3 >= 0 { yield (e, a, k, c3) }
+      }
+    } else {
+      for k in 0..<third.count {
+        let e = third.owners[k]
+        let a = self.place_of(e)
+        let b = second.place_of(e)
+        if a >= 0 && b >= 0 { yield (e, a, b, k) }
+      }
+    }
+  }
+}

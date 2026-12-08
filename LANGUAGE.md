@@ -480,6 +480,10 @@ UTF-8, immutable `{ptr, byte_len, rune_count}`. The language is **rune-indexed**
 - `insert` returns nothing; `replace` returns the displaced value; `remove` returns the value (`let _ = m.remove(k)`) — avoids `lyra-W006` on discarded `Maybe`.
 - Constructors `HashMap.new`, `HashMap.with_capacity` take type arguments from annotation or turbofish.
 
+### Entities and components (`std.ecs`)
+
+`Entities` hands out `Entity { index, generation }`; a despawned slot comes back with the next generation, so a kept entity goes stale (`is_alive` false, no store finds it). `Store<c>` is a sparse set: `values`/`owners` packed in their first `len()`, `places` by slot; `remove` moves the last value into the hole, so order is not insertion's. `store.each()`, `a.join(b)` and `a.join3(b, c)` are `gen` sequences of places (walking the smallest store), so a `for` over one allocates nothing and may write the stores' `values`. Removing from a store while joining it may skip the moved value — collect, then despawn. The world struct and removing a despawned entity from each store are the game's.
+
 ### JSON (`std.json`)
 
 `parse_json(text) -> Result<JsonValue, JsonError>` in `lyra/std/json.lyra`. `JsonValue` = `JsonNull | JsonBool | JsonNumber(f64) | JsonString | JsonArray([]JsonValue) | JsonObject([]JsonMember)`; `JsonError` has a message and **byte** offset.

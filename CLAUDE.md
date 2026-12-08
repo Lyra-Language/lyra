@@ -852,7 +852,8 @@ of Markdown.
   beside `lyra-lsp`, which is where the server looks for it (`cmd/lyra-lsp/formatting.go`)
   — so `Format Document` works in both editors without either extension knowing about it.
 - `std/prelude/` is one module across several files (constraints in
-  `std/prelude/README.md`). Also: `std/collections/`, `std/json.lyra`, `std/math/` (with
+  `std/prelude/README.md`). Also: `std/collections/`, `std/ecs.lyra` (entities and
+  sparse-set component stores, joins as `gen` sequences; `ecs_test.go` against a model), `std/json.lyra`, `std/math/` (with
   `linear.lyra`: `Vec3`, `Quat`, `Mat4` — column-major, `a * b` applying `b` first —
   `look_at`, `perspective` with depth 0–1), `std/gltf/` (glTF and GLB read into a `Model` of
   plain arrays, its cameras among them, `read.lyra`; posed, skinned and bounded on the CPU, `pose.lyra`;
