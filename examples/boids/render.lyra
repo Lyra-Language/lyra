@@ -3,7 +3,8 @@ module render
 //! wingbeat — the instance matrix that faces it along a velocity, a tint per boid, and the
 //! instanced draws, one a pose, that put the whole flock on screen. `boids.lyra` (the flock in
 //! `std.ecs` stores) and `plain.lyra` (the same simulation over plain arrays) both draw through
-//! this, so the two differ only in how the flock is kept, not in how it is shown.
+//! this, so the two differ only in how the flock is kept, not in how it is shown. And the
+//! camera, [Orbit], which the user turns round the flock.
 
 import bindings.gpu3d.{
   Gpu3d,
@@ -14,13 +15,121 @@ import bindings.gpu3d.{
   UNITS,
   DOUBLE_SIDED
 }
-import bindings.sdl3.{ Window, window_size, window_pixel_density }
+import bindings.sdl3.{
+  Window,
+  window_size,
+  window_pixel_density,
+  Event,
+  KeyDown,
+  MouseDown,
+  MouseUp,
+  MouseMotion,
+  MouseWheel,
+  KEY_LEFT,
+  KEY_RIGHT,
+  KEY_UP,
+  KEY_DOWN,
+  KEY_R
+}
 import std.math.{ Vec3, Mat4 }
 
 /// The view up and down, radians, and the background the flock is cleared to. The background
 /// is black, so a frame's lit pixels are the birds and nothing else.
 const FOVY: f32 = 0.785
 const CLEAR: []f32 = [0.0, 0.0, 0.0, 1.0]
+
+/// The camera, circling the flock's middle: `yaw` radians round it, `pitch` radians above it,
+/// `distance` away. It drifts round on its own until the user turns it: a drag with any button
+/// turns it, the wheel brings it nearer or further, the arrow keys turn it a step, and R puts
+/// it back where it started, drifting again.
+pub struct Orbit {
+  yaw: f32,
+  pitch: f32,
+  distance: f32,
+  drifting: bool,
+  dragging: bool,
+  last_x: f32,
+  last_y: f32
+}
+
+/// How far a pixel of a drag and a press of an arrow key turn the camera, radians; how near
+/// and far the wheel takes it; and how far it may look down or up, short of straight, where
+/// "up" is lost.
+const DRAG_TURN: f32 = 0.008
+const KEY_TURN: f32 = 0.06
+const NEAREST: f32 = 8.0
+const FURTHEST: f32 = 150.0
+const STEEPEST: f32 = 1.45
+
+impl Orbit {
+  /// Out to the side and a little above, drifting.
+  pub let start = pure () -> Orbit => Orbit {
+    yaw: 0.6,
+    pitch: 0.27,
+    distance: 52.0,
+    drifting: true,
+    dragging: false,
+    last_x: 0.0,
+    last_y: 0.0
+  }
+
+  /// The camera turned, moved or put back by `e`, where it is the user's mouse or a key of
+  /// the camera's; other events leave it be. A drag turns the flock the way the pointer goes.
+  pub let steer = (self: mut, e: ref Event) -> void => match e {
+    MouseDown(_, x, y, _) => {
+      self.dragging = true
+      self.last_x = x
+      self.last_y = y
+    },
+    MouseUp(_, _, _) => { self.dragging = false },
+    MouseMotion(x, y) => {
+      if self.dragging {
+        self.turn((x - self.last_x) * DRAG_TURN, (y - self.last_y) * DRAG_TURN)
+      }
+      self.last_x = x
+      self.last_y = y
+    },
+    MouseWheel(_, dy, _) => {
+      self.distance = (self.distance * (1.0 - 0.1 * dy)).clamp(NEAREST, FURTHEST)
+    },
+    KeyDown(k) => {
+      if k == KEY_LEFT {
+        self.turn(-KEY_TURN, 0.0)
+      } else if k == KEY_RIGHT {
+        self.turn(KEY_TURN, 0.0)
+      } else if k == KEY_UP {
+        self.turn(0.0, KEY_TURN)
+      } else if k == KEY_DOWN {
+        self.turn(0.0, -KEY_TURN)
+      } else if k == KEY_R {
+        self = Orbit.start()
+      }
+    },
+    _ => {},
+  }
+
+  /// A frame's drift, while the user has not turned the camera.
+  pub let tick = (self: mut) -> void => {
+    if self.drifting { self.yaw += 0.004 }
+  }
+
+  /// Where the camera is, looking at the flock's middle.
+  pub let eye = pure (self) -> Vec3 => {
+    let across = self.distance * self.pitch.cos()
+    Vec3 {
+      x: across * self.yaw.cos(),
+      y: self.distance * self.pitch.sin(),
+      z: across * self.yaw.sin()
+    }
+  }
+
+  // Turned `yaw` round and `pitch` up, by the user: it drifts no more.
+  let turn = (self: mut, yaw: f32, pitch: f32) -> void => {
+    self.yaw += yaw
+    self.pitch = (self.pitch + pitch).clamp(-STEEPEST, STEEPEST)
+    self.drifting = false
+  }
+}
 
 /// How many poses the wingbeat is drawn in: one mesh a pose, each bird drawn with the one its
 /// own phase is at, so the flock flaps out of step while still a draw per pose.

@@ -6,6 +6,9 @@
 //   lyrac run examples/boids/plain.lyra -- --check # draw a frame and say it drew
 //   lyrac run examples/boids/plain.lyra -- --bench # time the simulation, no GPU
 //
+// In the window, drag to turn the camera round the flock, scroll to bring it nearer or further,
+// or turn it with the arrow keys; R puts it back. Space pauses the flock, Escape quits.
+//
 // Run `--bench` on this and on `boids.lyra` and compare the times: the difference is what the
 // entity–component stores cost over the arrays they replace. Both seed the same way, so the
 // flock ends in the same place and the two are measured on the same work.
@@ -28,7 +31,7 @@ import bindings.sdl3.{
   WINDOW_RESIZABLE,
   WINDOW_HIGH_PIXEL_DENSITY
 }
-import render.{ bird_meshes, facing, tint, draw_frame, pixel_size }
+import render.{ bird_meshes, facing, tint, draw_frame, pixel_size, Orbit }
 
 /// How many birds, the world's radius, and how far a bird sees.
 const BOIDS: i64 = 250
@@ -219,7 +222,7 @@ let run = (check: bool) -> u8 => {
   var f = Flock { positions: [], velocities: [] }
   spawn_flock(f, BOIDS, 7)
   if check { keep_frames(g, true) }
-  var angle: f32 = 0.6
+  var view = Orbit.start()
   var paused = false
   var running = true
   var drawn = 0
@@ -227,16 +230,19 @@ let run = (check: bool) -> u8 => {
   while running {
     loop {
       match poll_event() {
-        Some(e) => match e {
-          Quit => { running = false },
-          KeyDown(k) => {
-            if k == KEY_ESCAPE {
-              running = false
-            } else if k == KEY_SPACE {
-              paused = !paused
-            }
-          },
-          _ => {},
+        Some(e) => {
+          view.steer(e)
+          match e {
+            Quit => { running = false },
+            KeyDown(k) => {
+              if k == KEY_ESCAPE {
+                running = false
+              } else if k == KEY_SPACE {
+                paused = !paused
+              }
+            },
+            _ => {},
+          }
         },
         None => break,
       }
@@ -249,7 +255,7 @@ let run = (check: bool) -> u8 => {
         if drawn >= 60 {
           let (pw, ph) = pixel_size(window)
           let instances = build_instances(f)
-          let eye = orbit(angle)
+          let eye = view.eye()
           if !draw_frame(g, window, birds, instances, f32(steps) * DT, eye) {
             println("check: the frame would not draw")
             destroy(g)
@@ -280,23 +286,16 @@ let run = (check: bool) -> u8 => {
     }
     if !check {
       let instances = build_instances(f)
-      let eye = orbit(angle)
+      let eye = view.eye()
       if !draw_frame(g, window, birds, instances, f32(steps) * DT, eye) { delay(16) }
       delay(16)
     }
-    angle += 0.004
+    view.tick()
   }
   destroy(g)
   destroy_window(window)
   quit()
   0
-}
-
-/// The camera, circling the flock: out to the side, a little above, looking at the middle.
-let orbit = pure (angle: f32) -> Vec3 => Vec3 {
-  x: 50.0 * angle.cos(),
-  y: 14.0,
-  z: 50.0 * angle.sin()
 }
 
 /// One uniform draw from `lo` to `hi`, from a seeded generator.
