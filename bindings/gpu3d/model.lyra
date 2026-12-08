@@ -465,7 +465,7 @@ let material_floats = pure (
     out.push(0.0)
   }
   out.push(m.metallic)
-  out.push(m.roughness)
+  out.push(if m.specular_glossiness { m.glossiness } else { m.roughness })
   out.push(match m.alpha_mode {
     Opaque => 0.0,
     Mask => 1.0,
@@ -537,6 +537,8 @@ let extension_flags = pure (m: ref Material) -> f32 => {
     (m.specular_color - white).length() > 0.000001 || m.specular_texture.texture >= 0 ||
     m.specular_color_texture.texture >= 0
   var flags: f32 = 0.0
+  // Spec-gloss carries its own specular colour, shaded its own way.
+  if m.specular_glossiness { return SPEC_GLOSS }
   if specular { flags += SPECULAR }
   if m.sheen_color.length() > 0.0 { flags += SHEEN }
   if m.anisotropy_strength > 0.0 { flags += ANISOTROPY }

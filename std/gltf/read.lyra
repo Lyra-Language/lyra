@@ -373,6 +373,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_volume_scatter",
   "EXT_texture_webp",
   "EXT_mesh_gpu_instancing",
+  "KHR_materials_pbrSpecularGlossiness",
 ]
 
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
@@ -780,6 +781,25 @@ let material_of = pure (m: JsonValue) -> Material => {
     field(diffuse, "diffuseTransmissionColorTexture"),
     ""
   )
+  let sg = field(ext, "KHR_materials_pbrSpecularGlossiness")
+  if sg != JsonNull {
+    let d = field(sg, "diffuseFactor")
+    out.specular_glossiness = true
+    out.base_color = #[
+      number_at(d, 0, 1.0),
+      number_at(d, 1, 1.0),
+      number_at(d, 2, 1.0),
+      number_at(d, 3, 1.0)
+    ]
+    out.base_color_texture = texture_ref(field(sg, "diffuseTexture"), "")
+    out.specular_color = vec3_field(sg, "specularFactor", 1.0)
+    out.glossiness = number_field(sg, "glossinessFactor", 1.0)
+    out.metallic = 0.0
+    out.metallic_roughness_texture = texture_ref(
+      field(sg, "specularGlossinessTexture"),
+      ""
+    )
+  }
   out
 }
 

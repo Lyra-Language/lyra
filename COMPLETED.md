@@ -308,6 +308,14 @@ a `--shot` for it.
   place, and both the framing's `bounds` and `draw_model` go through them: 125 turned and
   scaled cubes, framed as one block. Each instance is its own draw — no hardware instancing,
   which 125 cubes don't need. The read test's fixture carries three instances.
+- **Specular-glossiness** (12/08), for SpecGlossVsMetalRough, refused as needing
+  `KHR_materials_pbrSpecularGlossiness`. The archived extension replaces metallic-roughness:
+  the reader puts its diffuse in the base colour, its specular in `specular_color`, its
+  glossiness in `glossiness`, and its texture (specular sRGB in RGB, glossiness in alpha) in
+  the metallic-roughness slot, metallic 0, flagged `specular_glossiness`. `mesh.frag` shades it
+  (`SPEC_GLOSS`) as the extension's own conversion has it: F0 the specular colour, roughness
+  one less the glossiness, the diffuse times one less the specular's largest channel. The two
+  bottles now match each other and the sample's screenshot.
 - **Not read yet**: KTX2 images, left out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL

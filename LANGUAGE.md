@@ -521,7 +521,10 @@ component type, normalization, stride or sparse accessor the file used), `materi
 (metallic-roughness, with `KHR_texture_transform`, `KHR_materials_emissive_strength`, `_unlit`,
 `_transmission`, `_ior`, `_volume`, `_clearcoat`, `_sheen`, `_specular`, `_anisotropy`,
 `_iridescence` and `_diffuse_transmission` read, textures and all; the draft
-`_volume_scatter`'s multi-scatter colour, without its texture or anisotropy), `textures`, `images` (their bytes, undecoded), `samplers`,
+`_volume_scatter`'s multi-scatter colour, without its texture or anisotropy; the archived
+`_pbrSpecularGlossiness` in place of metallic-roughness, `specular_glossiness` set: its diffuse
+the base colour, its specular `specular_color`, `glossiness`, and its texture the
+metallic-roughness one), `textures`, `images` (their bytes, undecoded), `samplers`,
 `nodes`, `scenes`, `skins` and `animations` (each `Channel`'s keys and values as written).
 Posing is the model's methods, all `pure`: `rest_pose()`, `posed(clip, time)` (Linear with
 rotations slerped, Step, CubicSpline; held at a clip's ends), `world_matrices(pose)`,

@@ -117,6 +117,8 @@ let report = (m: Model) -> void => {
   println("clearcoat ${f(mat.clearcoat)} normal ${mat.clearcoat_normal_texture.texture} x ${f(mat.clearcoat_normal_texture.strength)} sheen ${vec(mat.sheen_color)} ${f(mat.sheen_roughness)} texture ${mat.sheen_color_texture.texture}")
   println("specular ${f(mat.specular)} ${vec(mat.specular_color)} anisotropy ${f(mat.anisotropy_strength)} ${f(mat.anisotropy_rotation)} texture ${mat.anisotropy_texture.texture} set ${mat.anisotropy_texture.uv_set}")
   println("iridescence ${f(mat.iridescence)} ${f(mat.iridescence_ior)} ${f(mat.iridescence_thickness_min)} to ${f(mat.iridescence_thickness_max)} diffuse transmission ${f(mat.diffuse_transmission)} ${vec(mat.diffuse_transmission_color)} scatters ${mat.scatters} ${vec(mat.multiscatter_color)}")
+  let sg = m.materials[1]
+  println("spec-gloss ${sg.specular_glossiness} diffuse ${floats(sg.base_color.slice(0, 4))} texture ${sg.base_color_texture.texture} specular ${vec(sg.specular_color)} glossiness ${f(sg.glossiness)} texture ${sg.metallic_roughness_texture.texture} metallic ${f(sg.metallic)}")
   let t = mat.base_color_texture
   println("texture ${t.texture} set ${t.uv_set} offset ${f(t.offset_x)} ${f(t.offset_y)} rotation ${f(t.rotation)} scale ${f(t.scale_x)} ${f(t.scale_y)}")
   let s = m.samplers[m.textures[0].sampler]
@@ -271,6 +273,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"specular 0.500 (0.900 0.800 0.700) anisotropy 0.600 0.700 texture 0 set 1",
 		// The film's least thickness its default, 100 nm.
 		"iridescence 0.800 1.600 100.000 to 500.000 diffuse transmission 0.250 (0.500 1.000 0.500) scatters true (0.200 0.500 0.600)",
+		"spec-gloss true diffuse 0.500 0.500 0.250 1.000 texture 0 specular (0.100 0.200 0.300) glossiness 0.700 texture 0 metallic 0.000",
 		"texture 0 set 0 offset 0.100 0.200 rotation 0.500 scale 2.000 3.000",
 		"sampler 9728 9987 33071 33648",
 		"image image/png 12 bytes",
@@ -626,7 +629,13 @@ func gltfFixture() ([]byte, map[string]any) {
 				},
 				"KHR_materials_volume_scatter": map[string]any{"multiscatterColorFactor": []any{0.2, 0.5, 0.6}},
 			},
-		}},
+		},
+			// Specular-glossiness, in place of metallic-roughness.
+			map[string]any{"extensions": map[string]any{"KHR_materials_pbrSpecularGlossiness": map[string]any{
+				"diffuseFactor": []any{0.5, 0.5, 0.25, 1}, "diffuseTexture": map[string]any{"index": 0},
+				"specularFactor": []any{0.1, 0.2, 0.3}, "glossinessFactor": 0.7,
+				"specularGlossinessTexture": map[string]any{"index": 0},
+			}}}},
 		"textures": []any{map[string]any{"source": 0, "sampler": 0}},
 		"samplers": []any{map[string]any{"magFilter": 9728, "minFilter": 9987, "wrapS": 33071, "wrapT": 33648}},
 		"skins":    []any{map[string]any{"joints": []any{1, 2}, "inverseBindMatrices": 8}},
@@ -810,7 +819,7 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 		t.Fatalf("--check: %v\n%s", err, printed)
 	}
 	for _, line := range []string{
-		"1 meshes (3 primitives, 4 triangles), 1 materials, 1 images, 1 skins, 1 clips, 2 lights, 3 cameras",
+		"1 meshes (3 primitives, 4 triangles), 2 materials, 1 images, 1 skins, 1 clips, 2 lights, 3 cameras",
 		"ok    framed to size FIT",
 		"ok    the rest pose draws something",
 		"ok      its middle draws something",

@@ -70,6 +70,7 @@ const int ANISOTROPY = 32;
 const int IRIDESCENCE = 64;
 const int DIFFUSE_TRANSMISSION = 128;
 const int SCATTER = 256;
+const int SPEC_GLOSS = 512;
 const int EXTENDED = SPECULAR | SHEEN | ANISOTROPY | IRIDESCENCE | DIFFUSE_TRANSMISSION;
 
 // The extension slots, as `ext_slots` orders them.
@@ -520,6 +521,17 @@ void main() {
   vec3 n = perturb_normal(ng, v_position, slot_uv(2), m.slots[5].z, m.slots[4].x < 0.5);
   vec3 f0 = mix(vec3(0.04), albedo, metallic);
   float diffuse = 1.0 - transmission;
+  if ((flags & SPEC_GLOSS) != 0) {
+    // KHR_materials_pbrSpecularGlossiness, as the extension converts it: F0 the specular
+    // colour, the roughness one less the glossiness, and the diffuse what the specular leaves.
+    // Its texture is bound as the metallic-roughness one, and the roughness float is the
+    // glossiness.
+    vec4 sg = texture(metal_rough_map, slot_uv(1));
+    f0 = m.specular.rgb * pow(sg.rgb, vec3(2.2));
+    metallic = 0.0;
+    rough = clamp(1.0 - m.params.y * sg.a, 0.05, 1.0);
+    albedo *= 1.0 - max3(f0);
+  }
   bool extended = (flags & EXTENDED) != 0;
   if ((flags & SPECULAR) != 0) {
     // KHR_materials_specular (and _ior): a dielectric's reflectance by its index of refraction,

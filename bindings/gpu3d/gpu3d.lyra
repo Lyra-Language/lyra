@@ -84,6 +84,9 @@ pub const ANISOTROPY: f32 = 32.0
 pub const IRIDESCENCE: f32 = 64.0
 pub const DIFFUSE_TRANSMISSION: f32 = 128.0
 pub const SCATTER: f32 = 256.0
+/// `KHR_materials_pbrSpecularGlossiness`: the metallic-roughness texture is specular (RGB)
+/// and glossiness (alpha), and the roughness float the glossiness.
+pub const SPEC_GLOSS: f32 = 512.0
 
 /// Floats a camera: the view matrix (16), the projection (16), the eye's position (3).
 pub const CAMERA_FLOATS: i64 = 35

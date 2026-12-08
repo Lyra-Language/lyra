@@ -292,6 +292,12 @@ pub struct Material {
   specular_color: Vec3,
   specular_texture: TextureRef,
   specular_color_texture: TextureRef,
+  /// `KHR_materials_pbrSpecularGlossiness` (archived, in place of metallic-roughness): its
+  /// diffuse is the base colour and its texture, its specular the `specular_color`, its
+  /// glossiness `glossiness`, and its specular-glossiness texture (specular sRGB in RGB,
+  /// glossiness in alpha) the `metallic_roughness_texture`; `metallic` 0.
+  specular_glossiness: bool = false,
+  glossiness: f32 = 1.0,
   /// `KHR_materials_anisotropy`: how far the highlight is stretched (0 for none), the
   /// direction's rotation from the tangent in radians, and the texture (direction in red and
   /// green, strength in blue).
