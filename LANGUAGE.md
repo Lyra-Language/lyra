@@ -538,6 +538,10 @@ gives each drawn one (a node `KHR_node_visibility` hides carries none) where its
 read** as a primitive's `targets` (position and normal offsets) with a mesh's or node's default
 `weights`; a `Pose` holds each node's weights (`pose.weights`, a clip's weights channels moving
 them), and `morphed(primitive, weights)` gives the primitive with its targets blended in.
+**Material variants are read** (`KHR_materials_variants`): their names into `model.variants`,
+and each primitive's mappings as `variant_materials`; `primitive.material_in(variant)` is its
+material in one, its own for -1 or a variant it maps nothing for, and `pose.variant` (-1 by
+default) is the one a renderer shows.
 Cameras and a target's tangent offsets are not read.
 
 `std.obj`'s `read_obj(path)` reads a Wavefront OBJ and its MTL files into the same `Model`: one

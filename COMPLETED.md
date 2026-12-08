@@ -240,6 +240,13 @@ a `--shot` for it.
   magnitudes are not the faces': the sun is several times stronger in them (the 8-bit RGBD
   faces clip it near 6.5), which is the light the white spheres take in the screenshot. Not
   auto-exposed — the HDR's normalising exposure took the sample to washed-out white.
+- **Material variants** (12/07), `KHR_materials_variants`, for MaterialsVariantsShoe: the
+  variants' names and each primitive's mappings are read, and the variant shown is the
+  pose's (`Pose.variant`), so a renderer picks a primitive's material by
+  `material_in(pose.variant)` and nothing is uploaded again — every material's textures are on
+  the GPU already. The viewer's V steps through them and back to the file's own;
+  `--variant` picks one for a shot. A primitive's mappings stop at the last variant they name,
+  so a variant past them shows its own material, as one between them that none names does.
 - **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

@@ -8,6 +8,7 @@ module main
 //!   lyrac run examples/gpu3d/viewer.lyra -- --shot out.png path/to/model.glb [--clip 1 --time 0.5]
 //!     [--yaw 30 --pitch 15 --zoom 1] [--forward 0 --right 0 --up 0]
 //!     [--own-lights | --env-lit] [--env path/to/environment.hdr] [--exposure 1] [--camera 0]
+//!     [--variant 0]
 //!
 //! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
@@ -19,7 +20,9 @@ module main
 //! exposure down and up half a stop from its own (which brings its mean light to the viewer's
 //! lights'; `--exposure` is stops from there for a shot), C steps from the viewer's
 //! camera through the file's own (glTF's `cameras`, each where its node puts it, moving with an
-//! animated node) and back, and R resets the view. Through a file's camera the model is seen as
+//! animated node) and back, V steps through the file's material variants
+//! (`KHR_materials_variants`, `--variant` for a shot) and back to its own materials, and R
+//! resets the view. Through a file's camera the model is seen as
 //! the file placed it: turning, zooming and moving are the viewer's camera's. Drop another file on the window to open that
 //! instead.
 //!
@@ -105,6 +108,7 @@ import bindings.sdl3.{
   KEY_R,
   KEY_L,
   KEY_C,
+  KEY_V,
   KEY_MINUS,
   KEY_EQUALS,
   KEY_ESCAPE,
@@ -190,6 +194,10 @@ let main = () -> u8 => {
         camera: value_of(
           args,
           "--camera"
+        ).map((c) => c.parse_i64().unwrap_or(-1)).unwrap_or(-1),
+        variant: value_of(
+          args,
+          "--variant"
         ).map((c) => c.parse_i64().unwrap_or(-1)).unwrap_or(-1),
       }
       let lighting = if has_flag(args, "--env-lit") {
@@ -482,6 +490,8 @@ struct Viewing {
   camera: i64,
   /// Stops the environment's exposure is moved by from its own.
   stops: f32,
+  /// The material variant it is shown in (`KHR_materials_variants`), -1 for the file's own.
+  variant: i64,
 }
 
 let fresh = pure () -> Viewing => Viewing {
@@ -499,6 +509,7 @@ let fresh = pure () -> Viewing => Viewing {
   lighting: VIEWER_LIGHTS,
   camera: -1,
   stops: 0.0,
+  variant: -1,
 }
 
 let run_viewer = (paths: []string, environment_at: string) -> u8 => {
@@ -564,11 +575,13 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
               let lighting = v.lighting
               let through = v.camera
               let stops = v.stops
+              let variant = v.variant
               v = fresh()
               v.clip = clip
               v.lighting = lighting
               v.camera = through
               v.stops = stops
+              v.variant = variant
             } else if k == KEY_L {
               v.lighting = next_lighting(v.lighting, has_lights(opened), has_environment)
               println(match v.lighting {
@@ -590,6 +603,14 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
               } else {
                 v.camera = if v.camera + 1 >= n { -1 } else { v.camera + 1 }
                 say_camera(opened, v.camera)
+              }
+            } else if k == KEY_V {
+              let n = variant_count(opened)
+              if n == 0 {
+                println("  it has no material variants")
+              } else {
+                v.variant = if v.variant + 1 >= n { -1 } else { v.variant + 1 }
+                say_variant(opened, v.variant)
               }
             } else if k == KEY_RIGHT || k == KEY_LEFT {
               let n = clip_count(opened)
@@ -675,13 +696,14 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
         }
         let (w, h) = pixel_size(window)
         let framed = view_framing(o, v.camera, v.yaw, v.pitch, v.zoom)
+        let posed = if v.lighting == NO_LIGHTS {
+          unlit(pose_at(o, v.clip, v.time))
+        } else { pose_at(o, v.clip, v.time) }
         if !draw_model(
           g,
           o.model,
           o.up,
-          if v.lighting == NO_LIGHTS {
-            unlit(pose_at(o, v.clip, v.time))
-          } else { pose_at(o, v.clip, v.time) },
+          Pose { posed | variant: v.variant },
           framed,
           camera_for(o, v.clip, v.time, v.camera, framed, w, h, v.moved),
           BACKGROUND,
@@ -794,6 +816,23 @@ let say_clip = (opened: Maybe<Opened>, clip: i64) -> void => match opened {
   None => {},
 }
 
+/// How many material variants the model open has (`KHR_materials_variants`).
+let variant_count = pure (opened: Maybe<Opened>) -> i64 => match opened {
+  Some(o) => o.model.variants.len(),
+  None => 0,
+}
+
+/// Which material variant the window shows now, a line.
+let say_variant = (opened: Maybe<Opened>, variant: i64) -> void => match opened {
+  Some(o) => if variant < 0 || variant >= o.model.variants.len() {
+    println("  its own materials")
+  } else {
+    let name = o.model.variants[variant]
+    println("  variant ${variant}: ${if name == "" { "(unnamed)" } else { name }}")
+  },
+  None => {},
+}
+
 /// What a model holds, a line or two.
 let describe = (o: ref Opened) -> void => {
   var triangles = 0
@@ -809,6 +848,9 @@ let describe = (o: ref Opened) -> void => {
       "${o.model.skins.len()} skins, ${o.model.animations.len()} clips, " ++
       "${o.model.lights.len()} lights, ${o.model.cameras.len()} cameras")
   println("  size ${two(o.size.x)} x ${two(o.size.y)} x ${two(o.size.z)}")
+  if o.model.variants.len() > 0 {
+    println("  material variants, which V steps through: ${o.model.variants.join(", ")}")
+  }
 }
 
 /// How far a drag of (`dx`, `dy`) points pans a camera already `moved`, in a window `height`
@@ -846,6 +888,8 @@ struct Turn {
   zoom: f32,
   moved: Vec3,
   camera: i64,
+  /// The material variant it is shown in (`KHR_materials_variants`), -1 for its own.
+  variant: i64,
 }
 
 /// Flag `name`'s number, or `fallback`.
@@ -902,6 +946,7 @@ let run_shot = (
       o,
       clip,
       time,
+      turn.variant,
       lighting_of(lighting),
       turn.camera,
       view_framing(o, turn.camera, turn.yaw, turn.pitch, turn.zoom),
@@ -971,6 +1016,7 @@ let run_check = (path: string) -> u8 => {
         o,
         -1,
         0.0,
+        -1,
         ViewerLights,
         -1,
         framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
@@ -995,6 +1041,7 @@ let run_check = (path: string) -> u8 => {
           o,
           c,
           half,
+          -1,
           ViewerLights,
           -1,
           framing(o, SHOT_YAW, SHOT_PITCH, 1.0),
@@ -1047,6 +1094,7 @@ let drawn = (
   o: ref Opened,
   clip: i64,
   time: f32,
+  variant: i64,
   lighting: Lighting,
   through: i64,
   framed: Mat4,
@@ -1060,7 +1108,7 @@ let drawn = (
       g,
       o.model,
       o.up,
-      pose_at(o, clip, time),
+      Pose { pose_at(o, clip, time) | variant: variant },
       framed,
       camera_for(o, clip, time, through, framed, w, h, moved),
       BACKGROUND,
@@ -1154,7 +1202,8 @@ const VALUED_FLAGS: []string = [
   "--up",
   "--env",
   "--exposure",
-  "--camera"
+  "--camera",
+  "--variant"
 ]
 
 /// The arguments that are not flags or a flag's value.

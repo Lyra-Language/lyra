@@ -58,6 +58,9 @@ pub struct Model {
   cameras: []Camera = [],
   /// `EXT_lights_image_based`'s environments, which a scene lights by ([Scene.environment]).
   environments: []ImageLight = [],
+  /// `KHR_materials_variants`' variants' names: the materials a primitive can be shown in
+  /// besides its own ([Primitive.material_in]), a pose naming one ([Pose.variant]).
+  variants: []string = [],
 }
 
 /// A mesh: its primitives, each drawn on its own with its own material.
@@ -98,6 +101,18 @@ pub struct Primitive {
   max: Vec3,
   /// Its morph targets, which a mesh's weights blend in ([morphed]).
   targets: []MorphTarget = [],
+  /// Its material in each of [Model.variants] (`KHR_materials_variants`), its own where the
+  /// file maps none; it may stop short of the last variants, which then show its own.
+  variant_materials: []i64 = [],
+}
+
+impl Primitive {
+  /// Its material in variant `variant` of [Model.variants], or its own for -1 (the file's
+  /// default) and for a variant it has no mapping for.
+  pub let material_in = pure (self, variant: i64) -> i64 =>
+    if variant >= 0 && variant < self.variant_materials.len() {
+      self.variant_materials[variant]
+    } else { self.material }
 }
 
 /// One morph target: offsets added to a primitive's positions and normals, three floats a

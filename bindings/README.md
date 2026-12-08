@@ -756,7 +756,9 @@ skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upl
 model's images (PNG by `std.png`, JPEG by `bindings.jpeg`) and interleaves its primitives;
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
 ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows
-(`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them).
+(`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them), each
+primitive in its material for the pose's variant (`material_in(pose.variant)`,
+`KHR_materials_variants`).
 
 - **The lighting is `examples/raylib/gltf_viewer.lyra`'s**, ported to `shaders/mesh.frag`: a
   key and a fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens,

@@ -263,7 +263,7 @@ pub let draw_model = (
         let weights = if n < pose.weights.len() { pose.weights[n] } else { [] }
         update_mesh(g, id, interleaved(morphed(p, weights)))
       }
-      let material = pose.material_at(p.material)
+      let material = pose.material_at(p.material_in(pose.variant))
       let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
       let see_through = match material.alpha_mode {
         Blend => true,

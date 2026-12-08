@@ -102,7 +102,9 @@ let report = (m: Model) -> void => {
   println("targets ${p.targets.len()} weights ${floats(mesh.weights)} offsets ${floats(p.targets[0].positions)}")
   for q in mesh.primitives {
     println("mode ${q.mode} material ${q.material} indices ${ints(q.indices)}")
+    println("  in variants ${q.material_in(0)} ${q.material_in(1)} ${q.material_in(2)}")
   }
+  println("variants ${m.variants.join(" ")}")
   let mat = m.materials[0]
   println("base ${floats(mat.base_color.slice(0, 4))} metallic ${f(mat.metallic)} roughness ${f(mat.roughness)}")
   let alpha = match mat.alpha_mode {
@@ -251,8 +253,14 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"min (0.000 0.000 0.000) max (1.000 1.000 0.000)",
 		"targets 1 weights 0.250 offsets 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 0.000 2.000",
 		"mode 4 material 0 indices 0 1 2 2 1 3",
+		"  in variants 0 0 0",
+		// KHR_materials_variants: dawn (1) maps it to material 0; dusk, which nothing maps,
+		// and a variant past the file's keep its own.
 		"mode 4 material -1 indices 0 2 3",
+		"  in variants -1 0 -1",
 		"mode 4 material -1 indices 3 2 1",
+		"  in variants -1 -1 -1",
+		"variants dusk dawn",
 		"base 0.500 0.250 1.000 0.750 metallic 0.200 roughness 0.600",
 		"alpha mask 0.300 double true emissive (1.000 0.500 0.000) x 4.000",
 		"transmission 0.500 ior 1.400 thickness 0.300 attenuation (0.500 0.600 0.700) over 2.000 dispersion 4.000",
@@ -535,6 +543,8 @@ func gltfFixture() ([]byte, map[string]any) {
 				"spot": map[string]any{"innerConeAngle": 0.2, "outerConeAngle": 0.5}},
 			map[string]any{"type": "directional"},
 		}},
+			"KHR_materials_variants": map[string]any{"variants": []any{
+				map[string]any{"name": "dusk"}, map[string]any{"name": "dawn"}}},
 			"EXT_lights_image_based": map[string]any{"lights": []any{map[string]any{
 				"name": "sky", "rotation": []any{0, 0.6, 0, 0.8}, "intensity": 2, "specularImageSize": 1,
 				"specularImages":         []any{[]any{0, 0, 0, 0, 0, 0}},
@@ -561,7 +571,8 @@ func gltfFixture() ([]byte, map[string]any) {
 		},
 		"meshes": []any{map[string]any{"name": "body", "primitives": []any{
 			map[string]any{"attributes": attrs, "indices": 5, "material": 0, "targets": []any{map[string]any{"POSITION": 17}}},
-			map[string]any{"attributes": attrs, "indices": 6},
+			map[string]any{"attributes": attrs, "indices": 6, "extensions": map[string]any{"KHR_materials_variants": map[string]any{
+				"mappings": []any{map[string]any{"material": 0, "variants": []any{1}}}}}},
 			map[string]any{"attributes": attrs, "indices": 7, "mode": 4},
 		}, "weights": []any{0.25}}},
 		"materials": []any{map[string]any{

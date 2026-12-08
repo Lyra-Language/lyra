@@ -200,6 +200,12 @@ pub let parse_gltf = pure (
     ).elements().map(
       image_light_of
     ),
+    variants: field(
+      field(field(doc, "extensions"), "KHR_materials_variants"),
+      "variants"
+    ).elements().map(
+      (v) => field(v, "name").as_text().unwrap_or("")
+    ),
   })
 }
 
@@ -348,6 +354,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_animation_pointer",
   "KHR_node_visibility",
   "EXT_lights_image_based",
+  "KHR_materials_variants",
   "KHR_lights_punctual",
   "KHR_materials_transmission",
   "KHR_materials_volume",
@@ -427,6 +434,7 @@ impl Reader {
       min: lo,
       max: hi,
       targets: targets,
+      variant_materials: variant_materials(p),
     })
   }
 
@@ -969,3 +977,23 @@ let hex = pure noalloc (c: u8) -> i64 =>
   } else {
     -1
   }
+
+// A primitive's material in each `KHR_materials_variants` variant its mappings name, up to the
+// last named; its own material in those between that none names.
+let variant_materials = pure (p: JsonValue) -> []i64 => {
+  let own = field(p, "material").as_int().unwrap_or(-1)
+  let mappings = field(
+    field(field(p, "extensions"), "KHR_materials_variants"),
+    "mappings"
+  )
+  var out: []i64 = []
+  for m in mappings.elements() {
+    let material = field(m, "material").as_int().unwrap_or(-1)
+    for v in int_list(field(m, "variants")) {
+      if v < 0 { continue }
+      while out.len() <= v { out.push(own) }
+      out[v] = material
+    }
+  }
+  out
+}

@@ -14,6 +14,9 @@ pub struct Pose {
   /// Each node's own `KHR_node_visibility`; a node is drawn only where it and every node
   /// above it are visible ([Model.drawn_nodes]).
   visible: []bool,
+  /// The [Model.variants] variant its primitives are shown in ([Primitive.material_in]), -1
+  /// for the file's own materials.
+  variant: i64 = -1,
 }
 
 impl Pose {
