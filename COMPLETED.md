@@ -9,6 +9,15 @@ Newest first.
 
 ## Dated log
 
+### 12/08/26 — A landed craft takes off from where its planet has it now
+
+With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where
+it had landed, out in empty space. The game calls `Craft.update` only while the hero is aboard,
+and `update` stood a landed craft on its planet only when it was not burning — so boarding with
+Up held went straight to thrust from the stale `x`/`y`. `update` now stands a landed craft on
+its planet's ring first, every call, burning or not; `TestRun_GameCraftsFlyBetweenPlanets`
+moves a planet under a landed ship and checks it lifts off from the moved one.
+
 ### 12/08/26 — Entities meet across a planet's seam
 
 In Vega's planet game the hero could not board a rocket landed on the moon by its depot,

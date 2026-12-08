@@ -140,10 +140,9 @@ impl Craft {
     let burning = self.burns(thrusting, engine)
     if burning && engine.burn > 0.0 { self.fuel = (self.fuel - engine.burn).max(0.0) }
     if self.landed >= 0 && self.landed < P {
-      if !burning {
-        self.stand(planets[self.landed])
-        return
-      }
+      // Where it stands on its planet now: a planet that moved since carried it.
+      self.stand(planets[self.landed])
+      if !burning { return }
       // Off the ground along its nose, its way up there.
       self.landed = -1
       let (nx, ny) = nose(self.angle)

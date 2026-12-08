@@ -1642,6 +1642,12 @@ let main = () -> u8 => {
     if ship.touch(0, PLANETS[0], hits, ENGINE) { return 5 }
   }
   if ship.landed != -1 || ship.height_over(PLANETS[0]) < before + 20.0 { return 6 }
+  // A planet that moved under it while nothing updated it — a moon going round — it takes off
+  // from where it stands there now, not where it landed.
+  ship.land_at(0, PLANETS[0], 0.0, 52.0)
+  let moved: [2]Ring = #[Ring { PLANETS[0] | x: 300.0 }, PLANETS[1]]
+  ship.update(moved, true, 0.0, ENGINE)
+  if ship.landed != -1 || !near(ship.x, 300.0, 0.01) || ship.y > 400.0 - 172.0 { return 31 }
   // Over planet 1's top, upright and falling slowly: it lands there, standing on its ground
   // (its middle half its height over the ground's top, 64 down the map).
   var lander = Craft { x: 1100.0, y: 500.0 - 160.0 - 30.0, width: 12.0, height: 24.0 }
