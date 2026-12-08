@@ -744,6 +744,119 @@ func (l *lowerer) lowerDynArrayClear(block *ir.Block, call *ast.FunctionCallExpr
 	return nil, cur, nil
 }
 
+// lowerDynArrayPop lowers `xs.pop()`: the last element moved out into `Some`, the length one
+// less, the buffer kept — or `None`, the array untouched, when it is empty.
+//
+// **Moved, not copied**: the element's reference becomes the result's, which the ownership
+// pass counts +1 (a builtin method's result is owned), so nothing is retained or released
+// here. **Branchless**, as an owning builtin must be (CLAUDE.md rule 17): the load reads the
+// last slot, or a zeroed slot of its own when there is none — an empty array's buffer may be
+// null — and the length and the answer are selects.
+func (l *lowerer) lowerDynArrayPop(block *ir.Block, call *ast.FunctionCallExpr, member *ast.MemberExpr, dyn types.DynamicArrayType) (value.Value, *ir.Block, error) {
+	if len(call.Arguments) != 0 {
+		return nil, nil, fmt.Errorf("llvm: pop() expects 0 arguments, got %d", len(call.Arguments))
+	}
+	elemLL, err := l.lowerType(dyn.ElementType)
+	if err != nil {
+		return nil, nil, err
+	}
+	resultType, ok := l.recordedType(call)
+	if !ok {
+		return nil, nil, fmt.Errorf("llvm: pop() call has no recorded type")
+	}
+	dt, ok := l.resolveShape(resultType).(types.DataType)
+	if !ok {
+		return nil, nil, fmt.Errorf("llvm: pop() must return a Maybe, got %s", resultType)
+	}
+	someC, someTag, hasSome := findConstructor(dt, "Some")
+	noneC, noneTag, hasNone := findConstructor(dt, "None")
+	if !hasSome || !hasNone {
+		return nil, nil, fmt.Errorf("llvm: pop()'s return type %q is not a canonical Maybe", dt.Name)
+	}
+	box, block, err := l.lowerExpr(block, member.Object)
+	if err != nil {
+		return nil, nil, err
+	}
+	if diverged(box, block) {
+		return nil, block, nil
+	}
+	boxTy := DynArrayBoxType(elemLL)
+	lenPtr := dynArrayLenPtr(block, boxTy, box)
+	length := block.NewLoad(lltypes.I64, lenPtr)
+	has := block.NewICmp(enum.IPredSGT, length, i64c(0))
+	last := block.NewSub(length, i64c(1))
+
+	fn := block.Parent
+	empty := fn.Blocks[0].NewAlloca(elemLL)
+	l.zeroFill(block, empty, elemLL)
+	from := block.NewSelect(has, dynArrayElemPtr(block, boxTy, box, last), empty)
+	v := block.NewLoad(elemLL, from)
+	block.NewStore(block.NewSelect(has, last, length), lenPtr)
+
+	some, err := l.buildDataValue(block, dt, someTag, someC, []value.Value{v})
+	if err != nil {
+		return nil, nil, err
+	}
+	none, err := l.buildDataValue(block, dt, noneTag, noneC, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return block.NewSelect(has, some, none), block, nil
+}
+
+// lowerDynArrayTruncate lowers `xs.truncate(n)`: release the elements from n to the length,
+// then make n the length, the buffer kept — `clear`'s loop over a tail rather than the whole.
+// A negative n traps; n at or past the length changes nothing.
+func (l *lowerer) lowerDynArrayTruncate(block *ir.Block, call *ast.FunctionCallExpr, member *ast.MemberExpr, dyn types.DynamicArrayType) (value.Value, *ir.Block, error) {
+	if len(call.Arguments) != 1 {
+		return nil, nil, fmt.Errorf("llvm: truncate() expects 1 argument, got %d", len(call.Arguments))
+	}
+	elemLyra := dyn.ElementType
+	elemLL, err := l.lowerType(elemLyra)
+	if err != nil {
+		return nil, nil, err
+	}
+	box, want, block, err := l.lowerReceiverAndArgument(block, member.Object, call.Arguments[0])
+	if err != nil {
+		return nil, nil, err
+	}
+	if want == nil {
+		return nil, block, nil
+	}
+	signed, _ := l.getIntSignedness(call.Arguments[0])
+	n := coerceIntWidth(block, want, signed, lltypes.I64)
+	block = l.emitTrapIf(block, block.NewICmp(enum.IPredSLT, n, i64c(0)), l.panicNegativeLengthFunc())
+
+	boxTy := DynArrayBoxType(elemLL)
+	length := block.NewLoad(lltypes.I64, dynArrayLenPtr(block, boxTy, box))
+	keep := block.NewSelect(block.NewICmp(enum.IPredSLT, n, length), n, length)
+
+	cur := block
+	if l.needsDrop(elemLyra) {
+		fn := block.Parent
+		iSlot := fn.Blocks[0].NewAlloca(lltypes.I64)
+		block.NewStore(keep, iSlot)
+
+		cond := fn.NewBlock("")
+		body := fn.NewBlock("")
+		exit := fn.NewBlock("")
+		block.NewBr(cond)
+		cond.NewCondBr(cond.NewICmp(enum.IPredSLT, cond.NewLoad(lltypes.I64, iSlot), length), body, exit)
+
+		i := body.NewLoad(lltypes.I64, iSlot)
+		elem := body.NewLoad(elemLL, dynArrayElemPtr(body, boxTy, box, i))
+		end, err := l.emitDropValue(body, elem, elemLyra)
+		if err != nil {
+			return nil, nil, err
+		}
+		end.NewStore(end.NewAdd(i, i64c(1)), iSlot)
+		end.NewBr(cond)
+		cur = exit
+	}
+	cur.NewStore(keep, dynArrayLenPtr(cur, boxTy, box))
+	return nil, cur, nil
+}
+
 // lowerDynArrayPushUTF8 lowers `bytes.push_utf8(s)`: grow the buffer once if the
 // string does not fit, then copy its bytes in with a single memcpy.
 //

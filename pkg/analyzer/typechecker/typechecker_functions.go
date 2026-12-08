@@ -2054,7 +2054,7 @@ func (tc *TypeChecker) checkBareReturn(funcName string, s *ast.ReturnStmt, decla
 func (tc *TypeChecker) checkBuiltinMutatesReceiver(recv types.Type, name string, member *ast.MemberExpr) {
 	mutates := false
 	switch name {
-	case "push", "push_utf8", "push_from", "clear", "reserve":
+	case "push", "push_utf8", "push_from", "clear", "reserve", "truncate", "pop":
 		_, mutates = recv.(types.DynamicArrayType)
 	case "next":
 		_, mutates = seqElementType(recv) // a step moves the sequence's cursor

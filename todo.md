@@ -611,10 +611,10 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   over `gen` (no allocation; a store written while a join walks it); `ecs_test.go`. Next: boids
   (instanced drawing in `bindings.gpu3d`, `examples/boids`, a plain-array twin to measure it).
 - **[OPEN] ECS pain points, for language features later** — despawning must remove from every
-  store by hand (code over a struct's fields); a join per arity (`join`, `join3`); a removed
-  value stays in a store's spare slot until overwritten (no way to clear one generically).
-- **[OPEN] `[]T` has no `pop` or `truncate`** — a structure that shrinks (`std.ecs`'s stores, a
-  stack) keeps its own count and overwrites spare slots instead.
+  store by hand (code over a struct's fields); a join per arity (`join`, `join3`).
+- **[DONE 12/08] `[]T` has `pop` and `truncate`** — the buffer kept, as `clear` keeps it; pop's
+  element moved out branchlessly. `std.ecs`'s stores and free list use them, so a removed
+  value is released (`llvm_pop_truncate_test.go`, `llvm_ecs_test.go`, leak-checked on Linux).
 - **[IDEA 12/04] HTTP requests** — `std` has no networking. A `std.http` (a curl binding, or
   sockets with TLS) for a game asking an LLM what an NPC says: Vega § RPG world builder, step 6.
 - **[DONE 12/04] glTF and OBJ in `std.gltf`/`std.obj`, drawn by `bindings.gpu3d`** — the

@@ -464,6 +464,34 @@ func (tc *TypeChecker) builtinMethodSignature(recv types.Type, name string, loc 
 			ReturnType: types.ReturnType{Type: types.VoidType{}},
 		}, true
 	}
+	// `xs.pop()` — the last element taken off, or `None` when there is none; **the buffer is
+	// kept**, as `clear` keeps it. The element moves out of the array rather than being
+	// copied: the array's length drops past it, so the reference it held is the result's,
+	// +1, which is what a builtin method's recorded signature makes the ownership pass
+	// assume of its result. `Maybe` rather than a trap because an empty stack is a state a
+	// loop asks about (`while let Some(x) = stack.pop()`), not a mistake.
+	//
+	// `xs.truncate(n)` — keep the first n elements, releasing the rest; n at or past the
+	// length keeps them all (Rust's), and a negative n traps, as `[v; n]` and `reserve`
+	// do. `clear()` is `truncate(0)`. Both allocate nothing, so both are `noalloc`-legal.
+	//
+	// They are what a structure that shrinks needs — a stack, or `std.ecs`'s packed stores,
+	// which kept a count of their own beside each array until these came (12/08).
+	if dyn, ok := recv.(types.DynamicArrayType); ok && name == "pop" {
+		maybeName, found := tc.canonicalTypeName("Maybe", loc)
+		if !found {
+			maybeName = "Maybe"
+		}
+		return &types.LambdaType{
+			ReturnType: types.ReturnType{Type: types.ParameterizedType{Name: maybeName, TypeArguments: []types.Type{dyn.ElementType}}},
+		}, true
+	}
+	if _, ok := recv.(types.DynamicArrayType); ok && name == "truncate" {
+		return &types.LambdaType{
+			Parameters: []types.ParameterType{{Type: types.PrimitiveType{Name: types.Int64}}},
+			ReturnType: types.ReturnType{Type: types.VoidType{}},
+		}, true
+	}
 	// `xs.reserve(n)` — make room for at least n elements, without adding any.
 	//
 	// **The buffer is grown to exactly what is asked**, not doubled: `push` doubles because
@@ -853,13 +881,17 @@ func builtinMethodAllocates(recv types.Type, name string) bool {
 // rule held for `xs[0] = v` and not for `xs.push(v)`, which is a distinction no author
 // could be expected to predict.
 //
-// The five are the dynamic array's: `push`, `push_utf8` and `push_from` add, `reserve`
-// changes the buffer, `clear` empties it. `slice` and the rest read.
+// The seven are the dynamic array's: `push`, `push_utf8` and `push_from` add, `reserve`
+// changes the buffer, `clear`, `truncate` and `pop` take away. `slice` and the rest read.
 func builtinMethodMutates(recv types.Type, name string) bool {
 	if _, isDyn := recv.(types.DynamicArrayType); !isDyn {
 		return false
 	}
-	return name == "push" || name == "push_utf8" || name == "push_from" || name == "reserve" || name == "clear"
+	switch name {
+	case "push", "push_utf8", "push_from", "reserve", "clear", "truncate", "pop":
+		return true
+	}
+	return false
 }
 
 // isBuiltinPrintFn reports whether name is one of the compiler-provided output

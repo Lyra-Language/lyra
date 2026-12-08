@@ -73,7 +73,9 @@ func (l *lowerer) lowerBuiltinMethodCall(block *ir.Block, call *ast.FunctionCall
 	if op, ok := checkedIntOps[member.Property.Name]; ok {
 		return l.lowerCheckedIntMethod(block, call, member, op)
 	}
-	if isNarrowingMethod(member.Property.Name) {
+	// `truncate` names both an integer's narrowing and an array's shortening, told apart by
+	// the receiver: the array's is in the switch below.
+	if isNarrowingMethod(member.Property.Name) && !l.receiverIsDynArray(member) {
 		return l.lowerNarrowingMethod(block, call, member)
 	}
 	// The rest dispatch on the method's **name**, which was an if-chain of
@@ -185,6 +187,20 @@ func (l *lowerer) lowerBuiltinMethodCall(block *ir.Block, call *ast.FunctionCall
 		}
 		if dyn, ok := l.resolveForLayout(t).(types.DynamicArrayType); ok {
 			return l.lowerDynArrayClear(block, call, member, dyn)
+		}
+
+	case "pop", "truncate":
+		// Ordinary method names a user type may also have, so a non-dynamic receiver falls
+		// through, as `clear` does.
+		t, err := receiver()
+		if err != nil {
+			return nil, nil, err
+		}
+		if dyn, ok := l.resolveForLayout(t).(types.DynamicArrayType); ok {
+			if name == "pop" {
+				return l.lowerDynArrayPop(block, call, member, dyn)
+			}
+			return l.lowerDynArrayTruncate(block, call, member, dyn)
 		}
 
 	case "offset":
@@ -318,4 +334,14 @@ func (l *lowerer) namespaceCallee(member *ast.MemberExpr, call *ast.FunctionCall
 		return nil, nil, false
 	}
 	return fn, lam.Parameters, true
+}
+
+// receiverIsDynArray reports whether a method's receiver was recorded as a `[]T`.
+func (l *lowerer) receiverIsDynArray(member *ast.MemberExpr) bool {
+	t, ok := l.recordedType(member.Object)
+	if !ok {
+		return false
+	}
+	_, isDyn := l.resolveForLayout(t).(types.DynamicArrayType)
+	return isDyn
 }

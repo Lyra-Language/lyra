@@ -58,30 +58,17 @@ pub struct Entities {
   generations: []i64,
   /// Whether each slot's entity is in play.
   living: []bool,
-  /// Slots given back, the last given back first out; the first `free_count` are free.
+  /// Slots given back, the last given back first out.
   free: []i64,
-  /// How many of `free` are free slots.
-  free_count: i64,
-  /// How many entities are in play.
-  count: i64,
 }
 
 impl Entities {
   /// No entities.
-  pub let new = pure () -> Entities => Entities {
-    generations: [],
-    living: [],
-    free: [],
-    free_count: 0,
-    count: 0,
-  }
+  pub let new = pure () -> Entities => Entities { generations: [], living: [], free: [] }
 
   /// A new entity: a slot given back, if there is one, else a new slot.
   pub let spawn = det (self: mut) -> Entity => {
-    self.count += 1
-    if self.free_count > 0 {
-      self.free_count -= 1
-      let index = self.free[self.free_count]
+    if let Some(index) = self.free.pop() {
       self.living[index] = true
       return Entity { index: index, generation: self.generations[index] }
     }
@@ -97,13 +84,7 @@ impl Entities {
     if !self.is_alive(e) { return false }
     self.living[e.index] = false
     self.generations[e.index] += 1
-    if self.free_count < self.free.len() {
-      self.free[self.free_count] = e.index
-    } else {
-      self.free.push(e.index)
-    }
-    self.free_count += 1
-    self.count -= 1
+    self.free.push(e.index)
     true
   }
 
@@ -115,26 +96,23 @@ impl Entities {
     self.generations[e.index] == e.generation
 
   /// How many entities are in play.
-  pub let len = pure noalloc (self) -> i64 => self.count
+  pub let len = pure noalloc (self) -> i64 => self.generations.len() - self.free.len()
 }
 
 /// One kind of component: a value of `c` for each entity that has one.
 pub struct Store<c> {
-  /// The values, packed: the first `count` are the store's, in no order. A system reads
-  /// and writes them here, by a place [join] or [Store.place_of] gave it.
+  /// The values, packed, in no order. A system reads and writes them here, by a place
+  /// [join] or [Store.place_of] gave it.
   values: []c,
   /// Whose each value is: `owners[k]` has `values[k]`.
   owners: []Entity,
   /// For each slot, where its value is in `values`, or -1 for none.
   places: []i64,
-  /// How many values the store holds.
-  count: i64,
 }
 
 impl Store<c> {
   /// An empty store.
-  pub let new = pure () -> Store<c> =>
-    Store { values: [], owners: [], places: [], count: 0 }
+  pub let new = pure () -> Store<c> => Store { values: [], owners: [], places: [] }
 
   /// Gives `e` the value `v`, replacing what it had.
   pub let insert<c> = det (self: mut, e: Entity, v: c) -> void => {
@@ -144,24 +122,17 @@ impl Store<c> {
       return
     }
     while self.places.len() <= e.index { self.places.push(-1) }
-    let place = self.count
-    if place < self.values.len() {
-      self.values[place] = v
-      self.owners[place] = e
-    } else {
-      self.values.push(v)
-      self.owners.push(e)
-    }
-    self.places[e.index] = place
-    self.count += 1
+    self.places[e.index] = self.values.len()
+    self.values.push(v)
+    self.owners.push(e)
   }
 
   /// Takes `e`'s value away, answering whether it had one. The last value moves into its
-  /// place.
+  /// place; the value taken is released.
   pub let remove<c> = det noalloc (self: mut, e: Entity) -> bool => {
     let place = self.place_of(e)
     if place < 0 { return false }
-    let last = self.count - 1
+    let last = self.values.len() - 1
     if place != last {
       let moved = self.owners[last]
       self.values[place] = self.values[last]
@@ -169,8 +140,8 @@ impl Store<c> {
       self.places[moved.index] = place
     }
     self.places[e.index] = -1
-    self.owners[last] = NO_ENTITY
-    self.count = last
+    self.values.truncate(last)
+    self.owners.truncate(last)
     true
   }
 
@@ -192,29 +163,29 @@ impl Store<c> {
   }
 
   /// How many values the store holds.
-  pub let len<c> = pure noalloc (self) -> i64 => self.count
+  pub let len<c> = pure noalloc (self) -> i64 => self.values.len()
 
   /// Whose the value at `place` is, or [NO_ENTITY] past the store's values.
   pub let entity_at<c> = pure noalloc (self, place: i64) -> Entity =>
-    if place >= 0 && place < self.count { self.owners[place] } else { NO_ENTITY }
+    if place >= 0 && place < self.values.len() { self.owners[place] } else { NO_ENTITY }
 
   /// Every entity with a value here, and where it is: walk it with
   /// `for (e, k) in store.each() { … store.values[k] … }`.
   pub let each<c> = pure gen (self) -> Seq<(Entity, i64)> => {
-    for k in 0..<self.count { yield (self.owners[k], k) }
+    for k in 0..<self.values.len() { yield (self.owners[k], k) }
   }
 
   /// Every entity with a value in both stores, and where each is: `(e, in_self, in_other)`.
   /// The smaller store is walked and the other asked, so its order is the smaller's.
   pub let join<c, d> = pure gen (self, other: Store<d>) -> Seq<(Entity, i64, i64)> => {
-    if self.count <= other.count {
-      for k in 0..<self.count {
+    if self.values.len() <= other.values.len() {
+      for k in 0..<self.values.len() {
         let e = self.owners[k]
         let there = other.place_of(e)
         if there >= 0 { yield (e, k, there) }
       }
     } else {
-      for k in 0..<other.count {
+      for k in 0..<other.values.len() {
         let e = other.owners[k]
         let here = self.place_of(e)
         if here >= 0 { yield (e, here, k) }
@@ -229,22 +200,22 @@ impl Store<c> {
     second: Store<d>,
     third: Store<f>,
   ) -> Seq<(Entity, i64, i64, i64)> => {
-    if self.count <= second.count && self.count <= third.count {
-      for k in 0..<self.count {
+    if self.values.len() <= second.values.len() && self.values.len() <= third.values.len() {
+      for k in 0..<self.values.len() {
         let e = self.owners[k]
         let b = second.place_of(e)
         let c3 = third.place_of(e)
         if b >= 0 && c3 >= 0 { yield (e, k, b, c3) }
       }
-    } else if second.count <= third.count {
-      for k in 0..<second.count {
+    } else if second.values.len() <= third.values.len() {
+      for k in 0..<second.values.len() {
         let e = second.owners[k]
         let a = self.place_of(e)
         let c3 = third.place_of(e)
         if a >= 0 && c3 >= 0 { yield (e, a, k, c3) }
       }
     } else {
-      for k in 0..<third.count {
+      for k in 0..<third.values.len() {
         let e = third.owners[k]
         let a = self.place_of(e)
         let b = second.place_of(e)
