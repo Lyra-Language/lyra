@@ -297,6 +297,13 @@ pub let facing = pure (pos: Vec3, dir: Vec3, scale: f32) -> Mat4 => {
   Mat4 { m: m }
 }
 
+/// How large a bird of the flock is drawn, and a hunter.
+pub const BIRD_SCALE: f32 = 0.5
+pub const HUNTER_SCALE: f32 = 1.3
+
+/// A hunter's tint: white, apart from every colour of the flock's rainbow.
+pub let hunter_tint = pure () -> (f32, f32, f32) => (1.0, 1.0, 1.0)
+
 /// A rainbow tint for the `i`th of `n`, the hue walking the spectrum as `i` grows.
 pub let tint = pure (i: i64, n: i64) -> (f32, f32, f32) => {
   let t = f32(i) / f32(if n > 0 { n } else { 1 })

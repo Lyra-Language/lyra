@@ -33,6 +33,15 @@ fingerprint — `boids_test.go` checks the twins agree on it and that each agree
 again. `--bench` times the simulation with no GPU, so the measurement runs anywhere; `--check`
 draws a frame and reads the birds back.
 
+**Predators hunt the flock** — three white hunters, larger and faster than the birds. Each chases
+the nearest bird it sees and counts a catch on reaching it, then glides for a second and a half;
+birds flee any hunter within reach. In the stores a hunter is an entity like a bird: a place
+and a velocity, marked by a `Hunter` component carrying its rest and catches, while every bird
+carries a `Boid`. The flock and the hunt are each a `join3` of a marker store with the place
+and velocity stores. **A catch eats nothing**: removing a bird swap-removes it in each store,
+whose orders then part from the plain arrays', and the twins would no longer do the same
+arithmetic. The fingerprint is now the catches and the centroid, and the test requires a catch.
+
 ### 12/08/26 — A landed craft takes off from where its planet has it now
 
 With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where

@@ -31,7 +31,17 @@ import bindings.sdl3.{
   WINDOW_RESIZABLE,
   WINDOW_HIGH_PIXEL_DENSITY
 }
-import render.{ bird_meshes, facing, tint, draw_frame, pixel_size, Orbit }
+import render.{
+  bird_meshes,
+  facing,
+  tint,
+  hunter_tint,
+  draw_frame,
+  pixel_size,
+  Orbit,
+  BIRD_SCALE,
+  HUNTER_SCALE
+}
 
 /// How many birds, the world's radius, and how far a bird sees.
 const BOIDS: i64 = 250
@@ -47,14 +57,37 @@ const ALI_WEIGHT: f32 = 0.35
 const COH_WEIGHT: f32 = 0.25
 const BOUND_WEIGHT: f32 = 1.5
 
-/// The bird's size in the world, and the step the simulation takes.
-const BIRD_SCALE: f32 = 0.5
+/// The hunters: how many, the speeds one flies between, how far it sees, how near is a catch,
+/// how many steps it glides after one, and how hard it turns after its prey.
+const HUNTERS: i64 = 3
+const HUNTER_MAX_SPEED: f32 = 10.5
+const HUNTER_MIN_SPEED: f32 = 4.0
+const HUNTER_SIGHT: f32 = 14.0
+const CATCH_RADIUS: f32 = 0.9
+const REST_STEPS: i64 = 90
+const CHASE_WEIGHT: f32 = 2.5
+
+/// How near a hunter a bird takes fright, and how hard it flees.
+const FEAR_RADIUS: f32 = 7.0
+const FLEE_WEIGHT: f32 = 14.0
+
+/// The step the simulation takes.
 const DT: f32 = 1.0 / 60.0
 
-/// The world: where each bird is and how it moves, each a plain array indexed by the bird.
+/// A hunter: the steps it still glides after its last catch, and how many it has caught.
+struct Hunter {
+  rest: i64,
+  catches: i64
+}
+
+/// The world: where each bird is and how it moves, each a plain array indexed by the bird,
+/// and the hunters, three arrays indexed by the hunter.
 struct Flock {
   positions: []Vec3,
-  velocities: []Vec3
+  velocities: []Vec3,
+  hunters: []Hunter,
+  hunter_positions: []Vec3,
+  hunter_velocities: []Vec3
 }
 
 let main = () -> u8 => {
@@ -63,30 +96,39 @@ let main = () -> u8 => {
   run(args.any((a) => a == "--check"))
 }
 
-/// Seeds `n` birds into `f`, each at a seeded-random place and heading, so a run is the same
-/// every time.
+/// An empty flock.
+let new_flock = pure () -> Flock => Flock {
+  positions: [],
+  velocities: [],
+  hunters: [],
+  hunter_positions: [],
+  hunter_velocities: []
+}
+
+/// Seeds `n` birds into `f`, then [HUNTERS] hunters further out, each at a seeded-random place
+/// and heading, so a run is the same every time.
 let spawn_flock = (f: mut Flock, n: i64, seed: u64) -> void => {
   var rng = Rng.seeded(seed)
   for _ in 0..<n {
-    let p = Vec3 {
-      x: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
-      y: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
-      z: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5)
-    }
-    let heading = Vec3 {
-      x: rand_range(rng, -1.0, 1.0),
-      y: rand_range(rng, -1.0, 1.0),
-      z: rand_range(rng, -1.0, 1.0)
-    }
+    let p = random_place(rng, WORLD_RADIUS * 0.5)
+    let heading = random_place(rng, 1.0)
     f.positions.push(p)
     f.velocities.push(heading.normalized().scaled(MAX_SPEED * 0.5))
   }
+  for _ in 0..<HUNTERS {
+    let p = random_place(rng, WORLD_RADIUS)
+    let heading = random_place(rng, 1.0)
+    f.hunter_positions.push(p)
+    f.hunter_velocities.push(heading.normalized().scaled(HUNTER_MIN_SPEED))
+    f.hunters.push(Hunter { rest: 0, catches: 0 })
+  }
 }
 
-/// One step of the flock: every bird, steered by the birds it sees. Separation pushes off the
-/// close, alignment matches the neighbours' heading, cohesion draws toward their middle, and a
-/// bird past the world's edge is pulled back. The step reads the arrays as they are and writes
-/// each bird's own place and velocity back.
+/// One step of the flock: every bird, steered by the birds it sees and the hunters near it.
+/// Separation pushes off the close, alignment matches the neighbours' heading, cohesion draws
+/// toward their middle, a hunter near drives it away, and a bird past the world's edge is
+/// pulled back. The step reads the arrays as they are and writes each bird's own place and
+/// velocity back.
 let flock = (f: mut Flock, dt: f32) -> void => {
   let n = f.positions.len()
   let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
@@ -113,12 +155,21 @@ let flock = (f: mut Flock, dt: f32) -> void => {
         }
       }
     }
+    var flee = Vec3.zero()
+    for hp in f.hunter_positions {
+      let d = pos - hp
+      let dist = d.length()
+      if dist < FEAR_RADIUS && dist > 0.0 {
+        flee = flee + d.scaled((1.0 - dist / FEAR_RADIUS) / dist)
+      }
+    }
     var steer = Vec3.zero()
     if seen > 0 {
       steer = steer + (ali.scaled(1.0 / f32(seen)) - vel).scaled(ALI_WEIGHT)
       steer = steer + (coh.scaled(1.0 / f32(seen)) - pos).normalized().scaled(COH_WEIGHT)
     }
     if close > 0 { steer = steer + sep.scaled(SEP_WEIGHT) }
+    steer = steer + flee.scaled(FLEE_WEIGHT)
     let r = pos.length()
     if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
     var v = vel + steer.scaled(dt)
@@ -130,38 +181,97 @@ let flock = (f: mut Flock, dt: f32) -> void => {
   }
 }
 
-/// The frame's instances: a matrix and a tint per bird, facing along its velocity.
+/// One step of the hunters: each chases the nearest bird it sees, faster than the flock, and
+/// counts a catch when it reaches it, then glides at its slowest a while before it hunts
+/// again. One that sees no bird turns back toward the world's middle.
+let hunt = (f: mut Flock, dt: f32) -> void => {
+  let sight2 = HUNTER_SIGHT * HUNTER_SIGHT
+  for h in 0..<f.hunters.len() {
+    let pos = f.hunter_positions[h]
+    let vel = f.hunter_velocities[h]
+    var hunter = f.hunters[h]
+    var steer = Vec3.zero()
+    var top = HUNTER_MAX_SPEED
+    if hunter.rest > 0 {
+      hunter.rest -= 1
+      top = HUNTER_MIN_SPEED
+    } else {
+      var nearest = -1
+      var best = sight2
+      for k in 0..<f.positions.len() {
+        let d = f.positions[k] - pos
+        let dist2 = d.dot(d)
+        if dist2 < best {
+          best = dist2
+          nearest = k
+        }
+      }
+      if nearest >= 0 {
+        let d = f.positions[nearest] - pos
+        steer = (d.normalized().scaled(HUNTER_MAX_SPEED) - vel).scaled(CHASE_WEIGHT)
+        if best < CATCH_RADIUS * CATCH_RADIUS {
+          hunter.catches += 1
+          hunter.rest = REST_STEPS
+        }
+      } else { steer = pos.scaled(-2.0 / WORLD_RADIUS) }
+    }
+    let r = pos.length()
+    if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
+    var v = vel + steer.scaled(dt)
+    let speed = v.length()
+    if speed > top { v = v.scaled(top / speed) }
+    if speed > 0.0 && speed < HUNTER_MIN_SPEED { v = v.scaled(HUNTER_MIN_SPEED / speed) }
+    f.hunters[h] = hunter
+    f.hunter_velocities[h] = v
+    f.hunter_positions[h] = pos + v.scaled(dt)
+  }
+}
+
+/// The frame's instances: a matrix and a tint per bird, facing along its velocity, then the
+/// hunters, larger and white.
 let build_instances = pure (f: Flock) -> []f32 => {
   var out: []f32 = []
   let n = f.positions.len()
   for k in 0..<n {
-    let pos = f.positions[k]
-    let vel = f.velocities[k]
-    for fl in facing(pos, vel, BIRD_SCALE).m { out.push(fl) }
+    for fl in facing(f.positions[k], f.velocities[k], BIRD_SCALE).m { out.push(fl) }
     let (r, g, b) = tint(k, n)
-    out.push(r)
-    out.push(g)
-    out.push(b)
-    out.push(1.0)
+    for fl in [r, g, b, 1.0] { out.push(fl) }
+  }
+  for h in 0..<f.hunters.len() {
+    for fl in facing(f.hunter_positions[h], f.hunter_velocities[h], HUNTER_SCALE).m {
+      out.push(fl)
+    }
+    let (r, g, b) = hunter_tint()
+    for fl in [r, g, b, 1.0] { out.push(fl) }
   }
   out
 }
 
-/// The simulation without a window: seed a flock, step it, and say how long the steps took
-/// and where the flock ended up. The same seed gives the same end, so the two examples agree
-/// on the work they are measured on.
+/// The simulation without a window: seed a flock, step it, and say how long the steps took,
+/// how many birds the hunters caught and where the flock ended up. The same seed gives the
+/// same end, so the two examples agree on the work they are measured on.
 let bench = () -> u8 => {
-  var f = Flock { positions: [], velocities: [] }
+  var f = new_flock()
   spawn_flock(f, BOIDS, 7)
   let start = ticks_ns()
   var steps = 0
   while steps < 600 {
     flock(f, DT)
+    hunt(f, DT)
     steps += 1
   }
   let elapsed = ticks_ns() - start
-  println("boids ${BOIDS} steps ${steps} time ${elapsed}ns centroid ${centroid(f)}")
+  println(
+    "boids ${BOIDS} hunters ${HUNTERS} steps ${steps} time ${elapsed}ns catches ${catches(f)} centroid ${centroid(f)}"
+  )
   0
+}
+
+/// How many birds the hunters have caught between them.
+let catches = pure (f: Flock) -> i64 => {
+  var total = 0
+  for h in f.hunters { total += h.catches }
+  total
 }
 
 /// Where the flock's middle is after the steps, to three decimals — a run's fingerprint.
@@ -219,7 +329,7 @@ let run = (check: bool) -> u8 => {
       return 1
     },
   }
-  var f = Flock { positions: [], velocities: [] }
+  var f = new_flock()
   spawn_flock(f, BOIDS, 7)
   if check { keep_frames(g, true) }
   var view = Orbit.start()
@@ -250,6 +360,7 @@ let run = (check: bool) -> u8 => {
     if !paused {
       steps += 1
       flock(f, DT)
+      hunt(f, DT)
       if check {
         drawn += 1
         if drawn >= 60 {
@@ -296,6 +407,13 @@ let run = (check: bool) -> u8 => {
   destroy_window(window)
   quit()
   0
+}
+
+/// A seeded-random point in the cube `radius` either way of the middle.
+let random_place = (rng: mut Rng, radius: f32) -> Vec3 => Vec3 {
+  x: rand_range(rng, -radius, radius),
+  y: rand_range(rng, -radius, radius),
+  z: rand_range(rng, -radius, radius)
 }
 
 /// One uniform draw from `lo` to `hi`, from a seeded generator.

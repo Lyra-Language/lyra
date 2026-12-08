@@ -36,7 +36,17 @@ import bindings.sdl3.{
   WINDOW_RESIZABLE,
   WINDOW_HIGH_PIXEL_DENSITY
 }
-import render.{ bird_meshes, facing, tint, draw_frame, pixel_size, Orbit }
+import render.{
+  bird_meshes,
+  facing,
+  tint,
+  hunter_tint,
+  draw_frame,
+  pixel_size,
+  Orbit,
+  BIRD_SCALE,
+  HUNTER_SCALE
+}
 
 /// How many birds, the world's radius, and how far a bird sees.
 const BOIDS: i64 = 250
@@ -52,15 +62,42 @@ const ALI_WEIGHT: f32 = 0.35
 const COH_WEIGHT: f32 = 0.25
 const BOUND_WEIGHT: f32 = 1.5
 
-/// The bird's size in the world, and the step the simulation takes.
-const BIRD_SCALE: f32 = 0.5
+/// The hunters: how many, the speeds one flies between, how far it sees, how near is a catch,
+/// how many steps it glides after one, and how hard it turns after its prey.
+const HUNTERS: i64 = 3
+const HUNTER_MAX_SPEED: f32 = 10.5
+const HUNTER_MIN_SPEED: f32 = 4.0
+const HUNTER_SIGHT: f32 = 14.0
+const CATCH_RADIUS: f32 = 0.9
+const REST_STEPS: i64 = 90
+const CHASE_WEIGHT: f32 = 2.5
+
+/// How near a hunter a bird takes fright, and how hard it flees.
+const FEAR_RADIUS: f32 = 7.0
+const FLEE_WEIGHT: f32 = 14.0
+
+/// The step the simulation takes.
 const DT: f32 = 1.0 / 60.0
 
-/// The world: the entities, and a store of where each is and a store of how it moves.
+/// A bird of the flock: its number, which places its colour in the rainbow.
+struct Boid {
+  number: i64
+}
+
+/// A hunter: the steps it still glides after its last catch, and how many it has caught.
+struct Hunter {
+  rest: i64,
+  catches: i64
+}
+
+/// The world: the entities, a store of where each is and one of how it moves, and which are
+/// the flock's birds and which hunt them.
 struct World {
   entities: Entities,
   positions: Store<Vec3>,
-  velocities: Store<Vec3>
+  velocities: Store<Vec3>,
+  boids: Store<Boid>,
+  hunters: Store<Hunter>
 }
 
 let main = () -> u8 => {
@@ -73,39 +110,42 @@ let main = () -> u8 => {
 let new_world = pure () -> World => World {
   entities: Entities.new(),
   positions: Store.new(),
-  velocities: Store.new()
+  velocities: Store.new(),
+  boids: Store.new(),
+  hunters: Store.new()
 }
 
-/// Seeds `n` birds into `w`, each at a seeded-random place and heading, so a run is the same
-/// every time.
+/// Seeds `n` birds into `w`, then [HUNTERS] hunters further out, each at a seeded-random place
+/// and heading, so a run is the same every time.
 let spawn_flock = (w: mut World, n: i64, seed: u64) -> void => {
   var rng = Rng.seeded(seed)
-  for _ in 0..<n {
+  for k in 0..<n {
     let e = w.entities.spawn()
-    let p = Vec3 {
-      x: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
-      y: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5),
-      z: rand_range(rng, -WORLD_RADIUS * 0.5, WORLD_RADIUS * 0.5)
-    }
-    let heading = Vec3 {
-      x: rand_range(rng, -1.0, 1.0),
-      y: rand_range(rng, -1.0, 1.0),
-      z: rand_range(rng, -1.0, 1.0)
-    }
+    let p = random_place(rng, WORLD_RADIUS * 0.5)
+    let heading = random_place(rng, 1.0)
     w.positions.insert(e, p)
     w.velocities.insert(e, heading.normalized().scaled(MAX_SPEED * 0.5))
+    w.boids.insert(e, Boid { number: k })
+  }
+  for _ in 0..<HUNTERS {
+    let e = w.entities.spawn()
+    let p = random_place(rng, WORLD_RADIUS)
+    let heading = random_place(rng, 1.0)
+    w.positions.insert(e, p)
+    w.velocities.insert(e, heading.normalized().scaled(HUNTER_MIN_SPEED))
+    w.hunters.insert(e, Hunter { rest: 0, catches: 0 })
   }
 }
 
-/// One step of the flock: every bird with a place and a velocity, steered by the birds it
-/// sees. Separation pushes off the close, alignment matches the neighbours' heading, cohesion
-/// draws toward their middle, and a bird past the world's edge is pulled back. The step reads
-/// the stores as they are and writes each bird's own place and velocity back, so a join may
-/// walk a store it is writing.
+/// One step of the flock: every bird, steered by the birds it sees and the hunters near it.
+/// Separation pushes off the close, alignment matches the neighbours' heading, cohesion draws
+/// toward their middle, a hunter near drives it away, and a bird past the world's edge is
+/// pulled back. The step reads the stores as they are and writes each bird's own place and
+/// velocity back, so a join may walk a store it is writing.
 let flock = (w: mut World, dt: f32) -> void => {
   let n = w.positions.len()
   let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
-  for (_, pi, vi) in w.positions.join(w.velocities) {
+  for (_, _, pi, vi) in w.boids.join3(w.positions, w.velocities) {
     let pos = w.positions.values[pi]
     let vel = w.velocities.values[vi]
     var sep = Vec3.zero()
@@ -115,11 +155,13 @@ let flock = (w: mut World, dt: f32) -> void => {
     var close = 0
     for k in 0..<n {
       if k == pi { continue }
+      let owner = w.positions.owners[k]
+      if !w.boids.has(owner) { continue }
       let other = w.positions.values[k]
       let d = other - pos
       let dist2 = d.dot(d)
       if dist2 < neighbor2 && dist2 > 0.0 {
-        let vk = w.velocities.place_of(w.positions.owners[k])
+        let vk = w.velocities.place_of(owner)
         if vk >= 0 {
           seen += 1
           ali = ali + w.velocities.values[vk]
@@ -131,12 +173,21 @@ let flock = (w: mut World, dt: f32) -> void => {
         }
       }
     }
+    var flee = Vec3.zero()
+    for (_, _, hp) in w.hunters.join(w.positions) {
+      let d = pos - w.positions.values[hp]
+      let dist = d.length()
+      if dist < FEAR_RADIUS && dist > 0.0 {
+        flee = flee + d.scaled((1.0 - dist / FEAR_RADIUS) / dist)
+      }
+    }
     var steer = Vec3.zero()
     if seen > 0 {
       steer = steer + (ali.scaled(1.0 / f32(seen)) - vel).scaled(ALI_WEIGHT)
       steer = steer + (coh.scaled(1.0 / f32(seen)) - pos).normalized().scaled(COH_WEIGHT)
     }
     if close > 0 { steer = steer + sep.scaled(SEP_WEIGHT) }
+    steer = steer + flee.scaled(FLEE_WEIGHT)
     let r = pos.length()
     if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
     var v = vel + steer.scaled(dt)
@@ -148,27 +199,77 @@ let flock = (w: mut World, dt: f32) -> void => {
   }
 }
 
-/// The frame's instances: a matrix and a tint per bird, facing along its velocity.
+/// One step of the hunters: each chases the nearest bird it sees, faster than the flock, and
+/// counts a catch when it reaches it, then glides at its slowest a while before it hunts
+/// again. One that sees no bird turns back toward the world's middle.
+let hunt = (w: mut World, dt: f32) -> void => {
+  let sight2 = HUNTER_SIGHT * HUNTER_SIGHT
+  for (_, hi, pi, vi) in w.hunters.join3(w.positions, w.velocities) {
+    let pos = w.positions.values[pi]
+    let vel = w.velocities.values[vi]
+    var hunter = w.hunters.values[hi]
+    var steer = Vec3.zero()
+    var top = HUNTER_MAX_SPEED
+    if hunter.rest > 0 {
+      hunter.rest -= 1
+      top = HUNTER_MIN_SPEED
+    } else {
+      var nearest = -1
+      var best = sight2
+      for (_, _, bp) in w.boids.join(w.positions) {
+        let d = w.positions.values[bp] - pos
+        let dist2 = d.dot(d)
+        if dist2 < best {
+          best = dist2
+          nearest = bp
+        }
+      }
+      if nearest >= 0 {
+        let d = w.positions.values[nearest] - pos
+        steer = (d.normalized().scaled(HUNTER_MAX_SPEED) - vel).scaled(CHASE_WEIGHT)
+        if best < CATCH_RADIUS * CATCH_RADIUS {
+          hunter.catches += 1
+          hunter.rest = REST_STEPS
+        }
+      } else { steer = pos.scaled(-2.0 / WORLD_RADIUS) }
+    }
+    let r = pos.length()
+    if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
+    var v = vel + steer.scaled(dt)
+    let speed = v.length()
+    if speed > top { v = v.scaled(top / speed) }
+    if speed > 0.0 && speed < HUNTER_MIN_SPEED { v = v.scaled(HUNTER_MIN_SPEED / speed) }
+    w.hunters.values[hi] = hunter
+    w.velocities.values[vi] = v
+    w.positions.values[pi] = pos + v.scaled(dt)
+  }
+}
+
+/// The frame's instances: a matrix and a tint per bird, facing along its velocity, then the
+/// hunters, larger and white.
 let build_instances = pure (w: World) -> []f32 => {
   var out: []f32 = []
-  let n = w.positions.len()
-  for k in 0..<n {
-    let pos = w.positions.values[k]
-    let vk = w.velocities.place_of(w.positions.owners[k])
-    let vel = if vk >= 0 { w.velocities.values[vk] } else { Vec3.zero() }
-    for f in facing(pos, vel, BIRD_SCALE).m { out.push(f) }
-    let (r, g, b) = tint(k, n)
-    out.push(r)
-    out.push(g)
-    out.push(b)
-    out.push(1.0)
+  let n = w.boids.len()
+  for (_, bi, pi, vi) in w.boids.join3(w.positions, w.velocities) {
+    for f in facing(w.positions.values[pi], w.velocities.values[vi], BIRD_SCALE).m {
+      out.push(f)
+    }
+    let (r, g, b) = tint(w.boids.values[bi].number, n)
+    for f in [r, g, b, 1.0] { out.push(f) }
+  }
+  for (_, _, pi, vi) in w.hunters.join3(w.positions, w.velocities) {
+    for f in facing(w.positions.values[pi], w.velocities.values[vi], HUNTER_SCALE).m {
+      out.push(f)
+    }
+    let (r, g, b) = hunter_tint()
+    for f in [r, g, b, 1.0] { out.push(f) }
   }
   out
 }
 
-/// The simulation without a window: seed a flock, step it, and say how long the steps took
-/// and where the flock ended up. The same seed gives the same end, so two runs of one of the
-/// two examples agree here.
+/// The simulation without a window: seed a flock, step it, and say how long the steps took,
+/// how many birds the hunters caught and where the flock ended up. The same seed gives the
+/// same end, so two runs of one of the two examples agree here.
 let bench = () -> u8 => {
   var w = new_world()
   spawn_flock(w, BOIDS, 7)
@@ -176,21 +277,31 @@ let bench = () -> u8 => {
   var steps = 0
   while steps < 600 {
     flock(w, DT)
+    hunt(w, DT)
     steps += 1
   }
   let elapsed = ticks_ns() - start
-  println("boids ${BOIDS} steps ${steps} time ${elapsed}ns centroid ${centroid(w)}")
+  println(
+    "boids ${BOIDS} hunters ${HUNTERS} steps ${steps} time ${elapsed}ns catches ${catches(w)} centroid ${centroid(w)}"
+  )
   0
+}
+
+/// How many birds the hunters have caught between them.
+let catches = pure (w: World) -> i64 => {
+  var total = 0
+  for h in w.hunters.values { total += h.catches }
+  total
 }
 
 /// Where the flock's middle is after the steps, to three decimals — a run's fingerprint.
 let centroid = pure (w: World) -> string => {
-  let n = w.positions.len()
+  let n = w.boids.len()
   var sx: f32 = 0.0
   var sy: f32 = 0.0
   var sz: f32 = 0.0
-  for k in 0..<n {
-    let p = w.positions.values[k]
+  for (_, _, pi) in w.boids.join(w.positions) {
+    let p = w.positions.values[pi]
     sx += p.x
     sy += p.y
     sz += p.z
@@ -269,6 +380,7 @@ let run = (check: bool) -> u8 => {
     if !paused {
       steps += 1
       flock(w, DT)
+      hunt(w, DT)
       if check {
         drawn += 1
         if drawn >= 60 {
@@ -315,6 +427,13 @@ let run = (check: bool) -> u8 => {
   destroy_window(window)
   quit()
   0
+}
+
+/// A seeded-random point in the cube `radius` either way of the middle.
+let random_place = (rng: mut Rng, radius: f32) -> Vec3 => Vec3 {
+  x: rand_range(rng, -radius, radius),
+  y: rand_range(rng, -radius, radius),
+  z: rand_range(rng, -radius, radius)
 }
 
 /// One uniform draw from `lo` to `hi`, from a seeded generator.
