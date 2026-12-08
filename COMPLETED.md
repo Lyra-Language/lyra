@@ -331,6 +331,15 @@ a `--shot` for it.
   `glTF-Draco` samples open, triangle counts matching the plain ones; Sunglasses draws as its
   plain sibling. A test decodes a quad encoded by `draco_encoder` and reads it through a
   `.gltf`. Linux needs `libdraco-dev` (LINUX.md).
+- **Blended panes behind glass** (12/08), for TransmissionOrderTest, whose top row's α
+  (`alphaMode: BLEND`) was missing behind and inside the gems. Blended draws come after the
+  transmissive ones, so they were not in the copy the glass refracts. As the Khronos sample
+  viewer does, a frame with both is drawn twice: the opaque and blended draws alone, copied
+  into `behind`, then the whole frame — the opaque ones drawn twice, only in such a frame.
+  Blitting the opaque frame aside and back instead fails on the multisampled target, which
+  cannot be a blit's destination. `gpu3d.c`'s frame is split into `begin_model_pass`,
+  `draw_sky`, `copy_behind` and `draw_one` for it. The right column, the symbol in front of its
+  gem, shows no echo inside it: the blended symbol is drawn over the glass after it.
 - **Not read yet**: KTX2 images, left out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL

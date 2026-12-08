@@ -917,6 +917,114 @@ static void bloom(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, int w, int h) {
 // A frame: cleared to `clear` (RGBA, 0–1), the camera `camera` (view 16, projection 16, eye 3),
 // the file's lights `lights` (LIGHT_FLOATS, mesh.frag's `Lights` but its harmonics; NULL for the
 // viewer's own; its third float 1 to light by the environment, where one was given),
+// A model pass begun on `colors` (the frame and its glow) and `depth`, the frame's uniforms
+// pushed and the joints bound.
+static SDL_GPURenderPass *begin_model_pass(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPUColorTargetInfo *colors,
+                                           SDL_GPUDepthStencilTargetInfo *depth, const float *camera,
+                                           const float *light_block, Uint32 light_bytes, const float *frame_info,
+                                           Uint32 frame_bytes) {
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, colors, 2, depth);
+    SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
+    SDL_PushGPUFragmentUniformData(cmd, 1, light_block, light_bytes);
+    SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, frame_bytes);
+    SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+    return pass;
+}
+
+// The environment drawn behind the model, scaled by `exposure`.
+static void draw_sky(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const float *camera,
+                     float exposure) {
+    // The environment behind: each pixel's direction through the inverse of the view's
+    // rotation and the projection's scales, from level 0 (a level down, GGX's long tail
+    // spreads a bright window across the room).
+    float sky[20];
+    memcpy(sky, camera, 16 * sizeof(float));
+    sky[16] = 1.0f / camera[16];
+    sky[17] = 1.0f / camera[21];
+    sky[18] = 0.0f;
+    sky[19] = exposure;
+    SDL_BindGPUGraphicsPipeline(pass, g->sky);
+    SDL_PushGPUFragmentUniformData(cmd, 0, sky, sizeof sky);
+    SDL_GPUTextureSamplerBinding b = { g->env, g->env_sampler };
+    SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+}
+
+// The frame drawn so far copied into `behind` and mipmapped, for transmissive draws to refract.
+static void copy_behind(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, Uint32 sw, Uint32 sh) {
+    SDL_GPUBlitInfo copy = {
+        .source = { .texture = g->scene, .w = sw, .h = sh },
+        .destination = { .texture = g->behind, .w = sw, .h = sh },
+        .load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .filter = SDL_GPU_FILTER_NEAREST,
+    };
+    SDL_BlitGPUTexture(cmd, &copy);
+    SDL_GenerateMipmapsForGPUTexture(cmd, g->behind);
+}
+
+// One draw (DRAW_FLOATS at `f`, DRAW_INTS at `n`) into `pass`; `refracts` reads `behind`.
+// `bound` is the pipeline bound last, kept across draws.
+static void draw_one(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const float *f,
+                     const int64_t *n, const float *camera, bool refracts, bool env_lit, int *bound) {
+    if (n[0] < 0 || n[0] >= g->mesh_count || !g->meshes[n[0]].vertices) return;
+    struct Mesh *mesh = &g->meshes[n[0]];
+    int64_t flags = n[6];
+    int which = ((flags & FLAG_BLEND) ? 1 : 0) | ((flags & FLAG_DOUBLE_SIDED) ? 0 : 2) |
+                ((flags & FLAG_MIRRORED) ? 4 : 0) |
+                ((flags & FLAG_POINTS) ? 2 * SIDES : (flags & FLAG_LINES) ? SIDES : 0);
+    if (which != *bound) {
+        SDL_BindGPUGraphicsPipeline(pass, g->pipelines[which]);
+        *bound = which;
+    }
+    float draw[36];
+    memcpy(draw, f, 32 * sizeof(float));
+    draw[32] = (float)n[7];
+    draw[33] = (flags & FLAG_SKINNED) ? 1.0f : 0.0f;
+    draw[34] = g->point_size;
+    draw[35] = 0.0f;
+    SDL_PushGPUVertexUniformData(cmd, 1, draw, sizeof draw);
+    float material[MATERIAL_FLOATS + 4];
+    memcpy(material, f + 32, MATERIAL_FLOATS * sizeof(float));
+    material[MATERIAL_FLOATS] = camera[32];
+    material[MATERIAL_FLOATS + 1] = camera[33];
+    material[MATERIAL_FLOATS + 2] = camera[34];
+    material[MATERIAL_FLOATS + 3] = 1.0f;
+    if (refracts) {
+        // The volume's thickness is in the mesh's units: scaled as the draw scales it.
+        float scale = 0.0f;
+        for (int c = 0; c < 3; c++)
+            scale += sqrtf(f[c * 4] * f[c * 4] + f[c * 4 + 1] * f[c * 4 + 1] + f[c * 4 + 2] * f[c * 4 + 2]);
+        material[MATERIAL_THICKNESS] *= scale / 3.0f;
+        material[MATERIAL_FLAGS] += 4.0f;
+    }
+    SDL_PushGPUFragmentUniformData(cmd, 0, material, sizeof material);
+    SDL_GPUTextureSamplerBinding bindings[SAMPLERS];
+    for (int s = 0; s < SLOTS; s++) {
+        int64_t t = n[1 + s];
+        if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
+            bindings[s] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
+        } else {
+            bindings[s] = (SDL_GPUTextureSamplerBinding){ s == 2 ? g->flat : g->white, g->plain };
+        }
+    }
+    for (int u = 0; u < UNITS; u++) {
+        int64_t t = n[DRAW_UNITS + u];
+        if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
+            bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
+        } else {
+            bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->white, g->plain };
+        }
+    }
+    bindings[SLOTS + UNITS] = (SDL_GPUTextureSamplerBinding){ refracts ? g->behind : g->white, g->clamped };
+    bindings[SLOTS + UNITS + 1] = (SDL_GPUTextureSamplerBinding){ env_lit ? g->env : g->white, g->env_sampler };
+    SDL_BindGPUFragmentSamplers(pass, 0, bindings, SAMPLERS);
+    SDL_GPUBufferBinding vb = { .buffer = mesh->vertices };
+    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+    SDL_GPUBufferBinding ib = { .buffer = mesh->indices };
+    SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
+}
+
 // `count` draws (DRAW_FLOATS and DRAW_INTS each) with `joints` (16 floats each) for the skinned
 // ones, drawn in order, shown. False when nothing could be drawn (the window hidden).
 bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, const float *lights,
@@ -1004,114 +1112,55 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
     // The environment's light, and the backdrop, scaled by its exposure.
     float exposure = env_lit ? g->env_exposure * exp2f(g->exposure_stops) : 1.0f;
     frame_info[19] = exposure;
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, colors, 2, &depth);
-    SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
-    SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
-    SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
-    SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
-    if (env_lit && g->sky) {
-        // The environment behind: each pixel's direction through the inverse of the view's
-        // rotation and the projection's scales, from level 0 (a level down, GGX's long tail
-        // spreads a bright window across the room).
-        float sky[20];
-        memcpy(sky, camera, 16 * sizeof(float));
-        sky[16] = 1.0f / camera[16];
-        sky[17] = 1.0f / camera[21];
-        sky[18] = 0.0f;
-        sky[19] = exposure;
-        SDL_BindGPUGraphicsPipeline(pass, g->sky);
-        SDL_PushGPUFragmentUniformData(cmd, 0, sky, sizeof sky);
-        SDL_GPUTextureSamplerBinding b = { g->env, g->env_sampler };
-        SDL_BindGPUFragmentSamplers(pass, 0, &b, 1);
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-    }
-    int bound = -1;
+    // A frame with a transmissive draw and a blended one is drawn twice, as the Khronos sample
+    // viewer does: first the opaque and blended draws alone, copied into `behind` for the
+    // transmissive ones to refract — so a blended pane is seen through glass — then the frame,
+    // every draw in order. Drawn once, the blended ones came after the copy, and went missing
+    // from behind glass (TransmissionOrderTest's top row).
+    bool blends_behind = false;
+    for (int64_t k = 0; k < count && transmits; k++)
+        if (ints[k * DRAW_INTS + 6] & FLAG_BLEND) blends_behind = true;
     bool copied = false;
+    if (blends_behind) {
+        SDL_GPUColorTargetInfo backdrop[2] = { colors[0], colors[1] };
+        for (int t = 0; t < 2; t++) backdrop[t].store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+        SDL_GPUDepthStencilTargetInfo backdrop_depth = depth;
+        backdrop_depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+        SDL_GPURenderPass *pass = begin_model_pass(g, cmd, backdrop, &backdrop_depth, camera, light_block,
+                                                   sizeof light_block, frame_info, sizeof frame_info);
+        if (env_lit && g->sky) draw_sky(g, cmd, pass, camera, exposure);
+        int bound = -1;
+        for (int64_t k = 0; k < count; k++)
+            if (!(ints[k * DRAW_INTS + 6] & FLAG_TRANSMIT))
+                draw_one(g, cmd, pass, draws + k * DRAW_FLOATS, ints + k * DRAW_INTS, camera, false, env_lit, &bound);
+        SDL_EndGPURenderPass(pass);
+        copy_behind(g, cmd, sw, sh);
+        copied = true;
+        for (int t = 0; t < 2; t++)
+            colors[t].store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
+        depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+    }
+    SDL_GPURenderPass *pass = begin_model_pass(g, cmd, colors, &depth, camera, light_block, sizeof light_block,
+                                               frame_info, sizeof frame_info);
+    if (env_lit && g->sky) draw_sky(g, cmd, pass, camera, exposure);
+    int bound = -1;
     for (int64_t k = 0; k < count; k++) {
-        const float *f = draws + k * DRAW_FLOATS;
-        const int64_t *n = ints + k * DRAW_INTS;
-        if (n[0] < 0 || n[0] >= g->mesh_count || !g->meshes[n[0]].vertices) continue;
-        struct Mesh *mesh = &g->meshes[n[0]];
-        int64_t flags = n[6];
-        bool refracts = transmits && (flags & FLAG_TRANSMIT);
+        bool refracts = transmits && (ints[k * DRAW_INTS + 6] & FLAG_TRANSMIT);
         if (refracts && !copied) {
             SDL_EndGPURenderPass(pass);
-            SDL_GPUBlitInfo copy = {
-                .source = { .texture = g->scene, .w = sw, .h = sh },
-                .destination = { .texture = g->behind, .w = sw, .h = sh },
-                .load_op = SDL_GPU_LOADOP_DONT_CARE,
-                .filter = SDL_GPU_FILTER_NEAREST,
-            };
-            SDL_BlitGPUTexture(cmd, &copy);
-            SDL_GenerateMipmapsForGPUTexture(cmd, g->behind);
+            copy_behind(g, cmd, sw, sh);
             for (int t = 0; t < 2; t++) {
                 colors[t].load_op = SDL_GPU_LOADOP_LOAD;
                 colors[t].store_op = msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE;
             }
             depth.load_op = SDL_GPU_LOADOP_LOAD;
             depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
-            pass = SDL_BeginGPURenderPass(cmd, colors, 2, &depth);
-            SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
-            SDL_PushGPUFragmentUniformData(cmd, 1, light_block, sizeof light_block);
-            SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, sizeof frame_info);
-            SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+            pass = begin_model_pass(g, cmd, colors, &depth, camera, light_block, sizeof light_block, frame_info,
+                                    sizeof frame_info);
             bound = -1;
             copied = true;
         }
-        int which = ((flags & FLAG_BLEND) ? 1 : 0) | ((flags & FLAG_DOUBLE_SIDED) ? 0 : 2) |
-                    ((flags & FLAG_MIRRORED) ? 4 : 0) |
-                    ((flags & FLAG_POINTS) ? 2 * SIDES : (flags & FLAG_LINES) ? SIDES : 0);
-        if (which != bound) {
-            SDL_BindGPUGraphicsPipeline(pass, g->pipelines[which]);
-            bound = which;
-        }
-        float draw[36];
-        memcpy(draw, f, 32 * sizeof(float));
-        draw[32] = (float)n[7];
-        draw[33] = (flags & FLAG_SKINNED) ? 1.0f : 0.0f;
-        draw[34] = g->point_size;
-        draw[35] = 0.0f;
-        SDL_PushGPUVertexUniformData(cmd, 1, draw, sizeof draw);
-        float material[MATERIAL_FLOATS + 4];
-        memcpy(material, f + 32, MATERIAL_FLOATS * sizeof(float));
-        material[MATERIAL_FLOATS] = camera[32];
-        material[MATERIAL_FLOATS + 1] = camera[33];
-        material[MATERIAL_FLOATS + 2] = camera[34];
-        material[MATERIAL_FLOATS + 3] = 1.0f;
-        if (refracts) {
-            // The volume's thickness is in the mesh's units: scaled as the draw scales it.
-            float scale = 0.0f;
-            for (int c = 0; c < 3; c++)
-                scale += sqrtf(f[c * 4] * f[c * 4] + f[c * 4 + 1] * f[c * 4 + 1] + f[c * 4 + 2] * f[c * 4 + 2]);
-            material[MATERIAL_THICKNESS] *= scale / 3.0f;
-            material[MATERIAL_FLAGS] += 4.0f;
-        }
-        SDL_PushGPUFragmentUniformData(cmd, 0, material, sizeof material);
-        SDL_GPUTextureSamplerBinding bindings[SAMPLERS];
-        for (int s = 0; s < SLOTS; s++) {
-            int64_t t = n[1 + s];
-            if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
-                bindings[s] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
-            } else {
-                bindings[s] = (SDL_GPUTextureSamplerBinding){ s == 2 ? g->flat : g->white, g->plain };
-            }
-        }
-        for (int u = 0; u < UNITS; u++) {
-            int64_t t = n[DRAW_UNITS + u];
-            if (t >= 0 && t < g->texture_count && g->textures[t].texture) {
-                bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->textures[t].texture, g->textures[t].sampler };
-            } else {
-                bindings[SLOTS + u] = (SDL_GPUTextureSamplerBinding){ g->white, g->plain };
-            }
-        }
-        bindings[SLOTS + UNITS] = (SDL_GPUTextureSamplerBinding){ refracts ? g->behind : g->white, g->clamped };
-        bindings[SLOTS + UNITS + 1] = (SDL_GPUTextureSamplerBinding){ env_lit ? g->env : g->white, g->env_sampler };
-        SDL_BindGPUFragmentSamplers(pass, 0, bindings, SAMPLERS);
-        SDL_GPUBufferBinding vb = { .buffer = mesh->vertices };
-        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-        SDL_GPUBufferBinding ib = { .buffer = mesh->indices };
-        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
+        draw_one(g, cmd, pass, draws + k * DRAW_FLOATS, ints + k * DRAW_INTS, camera, refracts, env_lit, &bound);
     }
     SDL_EndGPURenderPass(pass);
     SDL_GPUTexture *shown = g->scene;

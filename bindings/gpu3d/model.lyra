@@ -230,7 +230,8 @@ pub data Lighting = ViewerLights | FileLights | EnvironmentLight
 
 /// One frame of `model` drawn in `pose` (its nodes placed, morphed and its materials as a clip
 /// has them, `std.gltf`'s `posed` or `rest_pose`) under `transform`, seen by `camera`: every opaque
-/// primitive; then every transmissive one ([TRANSMIT]), refracting what the opaque ones drew;
+/// primitive; then every transmissive one ([TRANSMIT]), refracting what the opaque and blended
+/// ones draw (the C half draws those first alone, for it);
 /// then every blended one, furthest first, depth not written, so a pane behind another shows.
 /// Lit as `lighting` says.
 pub let draw_model = (

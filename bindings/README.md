@@ -811,8 +811,11 @@ primitive in its material for the pose's variant (`material_in(pose.variant)`,
   by the base colour and Beer's law. A dispersing volume (`_dispersion`) sends three rays, one
   a channel, their indices spread about the material's by `(ior − 1) × 0.025 × dispersion` as
   the sample viewer spreads them. A frame with no transmissive draw is one pass, as before.
-  What it cannot show: one transmissive surface through another (each sees only the opaque
-  draws). The transmission and thickness textures multiply their factors, and the volume's
+  **A frame with a blended draw too is drawn twice**, as the sample viewer does: first the
+  opaque and blended draws alone, copied into `behind`, then the whole frame over a cleared
+  target — drawn once, a blended pane came after the copy and was missing behind glass
+  (TransmissionOrderTest's top row). What it cannot show: one transmissive surface through
+  another (each sees only the opaque and blended draws). The transmission and thickness textures multiply their factors, and the volume's
   attenuation distance is scaled with the framing, as its thickness is.
 - **The `KHR_materials` extensions shade** as the glTF sample viewer has them: `_specular` (and
   `_ior`'s F0) with F90 below 1, `_sheen`'s Charlie lobe over the rest, `_anisotropy`'s
