@@ -751,8 +751,15 @@ Meshes drawn lit over SDL3's GPU API, in C (`gpu3d.c`): what `examples/gpu3d/vie
 draws a `std.gltf` model with. The C half keeps vertex buffers (`VERTEX_FLOATS`, 26 a vertex:
 position, normal, two uv sets, colour, joints, weights, tangent) and textures on the device and draws
 a frame it is handed: a camera (`CAMERA_FLOATS`), draws of `DRAW_FLOATS` (model and normal
-matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint), and every
-skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upload` decodes a
+matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint, extension
+units, first instance and instance count), every skinned draw's joints in one storage buffer,
+and every instanced draw's instances in another (`INSTANCE_FLOATS`, 20 each: a matrix applied
+after the draw's and an RGBA tint on its colour). **An instanced draw is one call**
+(`SDL_DrawGPUIndexedPrimitives` with the count): `mesh.vert` reads instance
+`skin.w + gl_InstanceIndex` (the first instance passed as 0, the same on every backend), its
+normals by the inverse transpose worked out per vertex. A count of 0 is not instanced; a range
+past the frame's instances is not drawn. Winding is the draw's (`MIRRORED`), so an instance must
+not mirror on its own. `model.lyra` is the Lyra half: `upload` decodes a
 model's images (PNG by `std.png`, JPEG by `bindings.jpeg`, WebP by `bindings.webp`) and interleaves its primitives;
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
 ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows

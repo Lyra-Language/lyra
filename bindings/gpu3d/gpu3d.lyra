@@ -43,9 +43,16 @@ pub const DRAW_FLOATS: i64 = 232
 
 /// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
 /// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED] | [TRANSMIT] | [LINE_LIST] | [POINT_LIST] | [MIRRORED]),
-/// skinned its first joint in the frame's, and
-/// the textures bound to its [UNITS] extension units (-1 for none).
-pub const DRAW_INTS: i64 = 17
+/// skinned its first joint in the frame's,
+/// the textures bound to its [UNITS] extension units (-1 for none), and its first instance in
+/// the frame's and how many it draws (0: not instanced, drawn once by its own matrix).
+pub const DRAW_INTS: i64 = 19
+
+/// Floats an instance: its model matrix (16, column-major), applied after the draw's own, and
+/// an RGBA tint multiplying the draw's colour. **An instanced draw is the mesh drawn once an
+/// instance in one call** — a flock of one mesh is one draw. Its winding is the draw's
+/// ([MIRRORED]): an instance's matrix must not mirror where the draw's does not.
+pub const INSTANCE_FLOATS: i64 = 20
 
 /// How many textures a draw's extension slots may bind between them: SDL_GPU's sixteen
 /// samplers a stage, but for the five core slots, the refraction's copy of the frame and the
@@ -215,7 +222,9 @@ pub let release_texture = (g: Gpu3d, id: i64) -> bool =>
 /// ([LIGHT_FLOATS], a file's own, or the [environment] and them; empty for the viewer's key and
 /// fill lights and sky), `draws`
 /// ([DRAW_FLOATS] each, with [DRAW_INTS] each in `ints`) drawn in order with `joints` (16
-/// floats a joint) for the skinned ones, shown. False when no frame could be drawn.
+/// floats a joint) for the skinned ones and `instances` ([INSTANCE_FLOATS] each) for the
+/// instanced ones, shown. An instanced draw reaching past `instances` is not drawn. False when
+/// no frame could be drawn.
 pub let frame = (
   g: Gpu3d,
   clear: []f32,
@@ -223,7 +232,8 @@ pub let frame = (
   lights: []f32,
   draws: []f32,
   ints: []i64,
-  joints: []f32
+  joints: []f32,
+  instances: []f32
 ) -> bool => {
   if camera.len() < CAMERA_FLOATS || clear.len() < 4 { return false }
   if lights.len() > 0 && lights.len() < LIGHT_FLOATS { return false }
@@ -233,8 +243,21 @@ pub let frame = (
   let d: ^f32 = if draws.len() == 0 { nullptr } else { unsafe { draws.data() } }
   let n: ^i64 = if ints.len() == 0 { nullptr } else { unsafe { ints.data() } }
   let j: ^f32 = if joints.len() == 0 { nullptr } else { unsafe { joints.data() } }
+  let i: ^f32 = if instances.len() == 0 { nullptr } else { unsafe { instances.data() } }
   unsafe {
-    lyra_gpu3d_frame(g, clear.data(), camera.data(), l, d, n, count, j, joints.len() / 16)
+    lyra_gpu3d_frame(
+      g,
+      clear.data(),
+      camera.data(),
+      l,
+      d,
+      n,
+      count,
+      j,
+      joints.len() / 16,
+      i,
+      instances.len() / INSTANCE_FLOATS
+    )
   }
 }
 
@@ -293,7 +316,9 @@ unsafe extern lyra_gpu3d_frame: (
   ints: ^i64,
   count: i64,
   joints: ^f32,
-  joint_count: i64
+  joint_count: i64,
+  instances: ^f32,
+  instance_count: i64
 ) -> bool
 unsafe extern lyra_gpu3d_exposure: (g: Gpu3d, stops: f32) -> void
 unsafe extern lyra_gpu3d_environment_stops: (g: Gpu3d) -> f32

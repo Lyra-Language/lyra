@@ -732,6 +732,7 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
           [],
           [],
           [],
+          [],
           []
         ) {
           delay(16)

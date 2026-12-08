@@ -320,6 +320,8 @@ pub let draw_model = (
           flags,
           if skinned { first } else { 0 }]
         for t in bound { ints.push(t) }
+        ints.push(0)
+        ints.push(0)
         let middle = place.point(p.min.lerp(p.max, 0.5))
         let d = Draw { floats: floats, ints: ints, distance: (middle - eye).length() }
         if see_through {
@@ -344,7 +346,7 @@ pub let draw_model = (
     for v in d.floats { draws.push(v) }
     for v in d.ints { ints.push(v) }
   }
-  frame(g, clear, camera, lights, draws, ints, joints)
+  frame(g, clear, camera, lights, draws, ints, joints, [])
 }
 
 // The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]) — lighting alone, or

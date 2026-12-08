@@ -33,9 +33,12 @@ enum { DRAW_FLOATS = 232, MATERIAL_FLOATS = 200, MAX_LIGHTS = 8, LIGHT_FLOATS = 
 enum { SH_FLOATS = 36, LIGHT_BLOCK = LIGHT_FLOATS + SH_FLOATS };
 // The levels an environment is prefiltered into: level k for roughness k / (ENV_LEVELS - 1).
 enum { ENV_LEVELS = 6 };
-// One draw's integers: mesh, five textures (-1 for the default), flags, first joint, and the
-// textures of the extensions' units (-1 for none).
-enum { DRAW_INTS = 17, DRAW_UNITS = 8 };
+// One draw's integers: mesh, five textures (-1 for the default), flags, first joint, the
+// textures of the extensions' units (-1 for none), and its first instance and how many (0: not
+// instanced, drawn once by its own matrix).
+enum { DRAW_INTS = 19, DRAW_UNITS = 8, DRAW_FIRST_INSTANCE = 17, DRAW_INSTANCES = 18 };
+// One instance's floats: its model matrix (16), applied after the draw's, and its tint (RGBA).
+enum { INSTANCE_FLOATS = 20 };
 enum { FLAG_BLEND = 1, FLAG_DOUBLE_SIDED = 2, FLAG_SKINNED = 8, FLAG_TRANSMIT = 16, FLAG_LINES = 32, FLAG_POINTS = 64,
        FLAG_MIRRORED = 128 };
 // The mesh pipelines: opaque and blended, each culling back faces or none, each with
@@ -93,8 +96,12 @@ typedef struct LyraGpu3d {
     // flat normal.
     SDL_GPUTexture *white, *flat;
     SDL_GPUSampler *plain;
-    SDL_GPUBuffer *joints;
-    Uint32 joint_bytes;
+    // The frame's joints and instances, each a storage buffer the vertex stage reads.
+    SDL_GPUBuffer *joints, *instances;
+    Uint32 joint_bytes, instance_bytes;
+    // How many instances this frame was given: a draw reaching past them is not drawn, as the
+    // shader would read past the buffer.
+    int64_t instance_count;
     SDL_GPUTexture *color, *depth, *scene;
     // What the opaque draws made, mipmapped, for the transmissive ones to refract; its levels.
     SDL_GPUTexture *behind;
@@ -430,6 +437,7 @@ void lyra_gpu3d_destroy(LyraGpu3d *g) {
     if (g->bloom_up) SDL_ReleaseGPUGraphicsPipeline(g->device, g->bloom_up);
     if (g->composite) SDL_ReleaseGPUGraphicsPipeline(g->device, g->composite);
     if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
+    if (g->instances) SDL_ReleaseGPUBuffer(g->device, g->instances);
     for (int i = 0; i < PIPELINES; i++) SDL_ReleaseGPUGraphicsPipeline(g->device, g->pipelines[i]);
     SDL_ReleaseWindowFromGPUDevice(g->device, g->window);
     SDL_DestroyGPUDevice(g->device);
@@ -858,16 +866,34 @@ static void ensure_targets(LyraGpu3d *g, int w, int h) {
     g->behind_levels = g->behind ? levels : 0;
 }
 
-static bool ensure_joints(LyraGpu3d *g, Uint32 bytes) {
+// `*buffer` (`*have` bytes) grown to hold `bytes` storage, doubling from 4 KB; false where it
+// could not be made.
+static bool ensure_storage(LyraGpu3d *g, SDL_GPUBuffer **buffer, Uint32 *have, Uint32 bytes) {
     if (bytes < 64) bytes = 64;
-    if (g->joints && g->joint_bytes >= bytes) return true;
-    if (g->joints) SDL_ReleaseGPUBuffer(g->device, g->joints);
-    Uint32 size = g->joint_bytes ? g->joint_bytes : 4096;
+    if (*buffer && *have >= bytes) return true;
+    if (*buffer) SDL_ReleaseGPUBuffer(g->device, *buffer);
+    Uint32 size = *have ? *have : 4096;
     while (size < bytes) size *= 2;
     SDL_GPUBufferCreateInfo info = { .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = size };
-    g->joints = SDL_CreateGPUBuffer(g->device, &info);
-    g->joint_bytes = g->joints ? size : 0;
-    return g->joints != NULL;
+    *buffer = SDL_CreateGPUBuffer(g->device, &info);
+    *have = *buffer ? size : 0;
+    return *buffer != NULL;
+}
+
+// `bytes` of `data` copied into `buffer` through a transfer buffer, in a copy pass of `cmd`.
+static void upload(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPUBuffer *buffer, const void *data, Uint32 bytes) {
+    if (bytes == 0) return;
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = bytes };
+    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
+    void *map = SDL_MapGPUTransferBuffer(g->device, tb, false);
+    memcpy(map, data, bytes);
+    SDL_UnmapGPUTransferBuffer(g->device, tb);
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb };
+    SDL_GPUBufferRegion dst = { .buffer = buffer, .size = bytes };
+    SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_ReleaseGPUTransferBuffer(g->device, tb);
 }
 
 // One of the bloom's passes: `source` (`sw` × `sh`) read through `pipeline` into `target` (`tw` ×
@@ -918,7 +944,7 @@ static void bloom(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, int w, int h) {
 // the file's lights `lights` (LIGHT_FLOATS, mesh.frag's `Lights` but its harmonics; NULL for the
 // viewer's own; its third float 1 to light by the environment, where one was given),
 // A model pass begun on `colors` (the frame and its glow) and `depth`, the frame's uniforms
-// pushed and the joints bound.
+// pushed and the joints and instances bound.
 static SDL_GPURenderPass *begin_model_pass(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPUColorTargetInfo *colors,
                                            SDL_GPUDepthStencilTargetInfo *depth, const float *camera,
                                            const float *light_block, Uint32 light_bytes, const float *frame_info,
@@ -927,7 +953,8 @@ static SDL_GPURenderPass *begin_model_pass(LyraGpu3d *g, SDL_GPUCommandBuffer *c
     SDL_PushGPUVertexUniformData(cmd, 0, camera, 32 * sizeof(float));
     SDL_PushGPUFragmentUniformData(cmd, 1, light_block, light_bytes);
     SDL_PushGPUFragmentUniformData(cmd, 2, frame_info, frame_bytes);
-    SDL_BindGPUVertexStorageBuffers(pass, 0, &g->joints, 1);
+    SDL_GPUBuffer *storage[2] = { g->joints, g->instances };
+    SDL_BindGPUVertexStorageBuffers(pass, 0, storage, 2);
     return pass;
 }
 
@@ -968,6 +995,11 @@ static void draw_one(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass 
                      const int64_t *n, const float *camera, bool refracts, bool env_lit, int *bound) {
     if (n[0] < 0 || n[0] >= g->mesh_count || !g->meshes[n[0]].vertices) return;
     struct Mesh *mesh = &g->meshes[n[0]];
+    int64_t instances = n[DRAW_INSTANCES];
+    if (instances < 0) return;
+    if (instances > 0 &&
+        (n[DRAW_FIRST_INSTANCE] < 0 || n[DRAW_FIRST_INSTANCE] > g->instance_count - instances))
+        return;
     int64_t flags = n[6];
     int which = ((flags & FLAG_BLEND) ? 1 : 0) | ((flags & FLAG_DOUBLE_SIDED) ? 0 : 2) |
                 ((flags & FLAG_MIRRORED) ? 4 : 0) |
@@ -981,7 +1013,7 @@ static void draw_one(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass 
     draw[32] = (float)n[7];
     draw[33] = (flags & FLAG_SKINNED) ? 1.0f : 0.0f;
     draw[34] = g->point_size;
-    draw[35] = 0.0f;
+    draw[35] = instances > 0 ? (float)n[DRAW_FIRST_INSTANCE] : -1.0f;
     SDL_PushGPUVertexUniformData(cmd, 1, draw, sizeof draw);
     float material[MATERIAL_FLOATS + 4];
     memcpy(material, f + 32, MATERIAL_FLOATS * sizeof(float));
@@ -1022,14 +1054,15 @@ static void draw_one(LyraGpu3d *g, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass 
     SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
     SDL_GPUBufferBinding ib = { .buffer = mesh->indices };
     SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, 1, 0, 0, 0);
+    SDL_DrawGPUIndexedPrimitives(pass, mesh->index_count, instances > 0 ? (Uint32)instances : 1, 0, 0, 0);
 }
 
 // `count` draws (DRAW_FLOATS and DRAW_INTS each) with `joints` (16 floats each) for the skinned
-// ones, drawn in order, shown. False when nothing could be drawn (the window hidden).
+// ones and `instances` (INSTANCE_FLOATS each) for the instanced, drawn in order, shown. False
+// when nothing could be drawn (the window hidden).
 bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, const float *lights,
                       const float *draws, const int64_t *ints, int64_t count, const float *joints,
-                      int64_t joint_count) {
+                      int64_t joint_count, const float *instances, int64_t instance_count) {
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
     if (!cmd) return false;
     SDL_GPUTexture *swapchain = NULL;
@@ -1039,24 +1072,16 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
         return false;
     }
     ensure_targets(g, (int)sw, (int)sh);
+    g->instance_count = instance_count;
     Uint32 jbytes = (Uint32)(joint_count * 16 * sizeof(float));
-    if (!ensure_joints(g, jbytes)) {
+    Uint32 ibytes = (Uint32)(instance_count * INSTANCE_FLOATS * sizeof(float));
+    if (!ensure_storage(g, &g->joints, &g->joint_bytes, jbytes) ||
+        !ensure_storage(g, &g->instances, &g->instance_bytes, ibytes)) {
         SDL_CancelGPUCommandBuffer(cmd);
         return false;
     }
-    if (jbytes > 0) {
-        SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = jbytes };
-        SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(g->device, &tinfo);
-        void *map = SDL_MapGPUTransferBuffer(g->device, tb, false);
-        memcpy(map, joints, jbytes);
-        SDL_UnmapGPUTransferBuffer(g->device, tb);
-        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-        SDL_GPUTransferBufferLocation src = { .transfer_buffer = tb };
-        SDL_GPUBufferRegion dst = { .buffer = g->joints, .size = jbytes };
-        SDL_UploadToGPUBuffer(copy, &src, &dst, false);
-        SDL_EndGPUCopyPass(copy);
-        SDL_ReleaseGPUTransferBuffer(g->device, tb);
-    }
+    upload(g, cmd, g->joints, joints, jbytes);
+    upload(g, cmd, g->instances, instances, ibytes);
     bool msaa = g->color != NULL;
     // A frame with a transmissive draw is drawn in two passes: the opaque draws, kept (and their
     // depth), copied into `behind` and mipmapped; then the rest over them. Without one, one pass.
