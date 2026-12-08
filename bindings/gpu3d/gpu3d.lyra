@@ -41,7 +41,8 @@ pub const VERTEX_FLOATS: i64 = 26
 pub const DRAW_FLOATS: i64 = 228
 
 /// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
-/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED] | [TRANSMIT] | [LINE_LIST] | [POINT_LIST]), skinned its first joint in the frame's, and
+/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED] | [TRANSMIT] | [LINE_LIST] | [POINT_LIST] | [MIRRORED]),
+/// skinned its first joint in the frame's, and
 /// the textures bound to its [UNITS] extension units (-1 for none).
 pub const DRAW_INTS: i64 = 17
 
@@ -63,6 +64,10 @@ pub const TRANSMIT: i64 = 16
 /// normals.
 pub const LINE_LIST: i64 = 32
 pub const POINT_LIST: i64 = 64
+/// A draw whose matrix mirrors it (a negative determinant, as a scale of -1 has): its
+/// triangles' winding turned clockwise, so clockwise is its front — culled and lit as glTF has
+/// it.
+pub const MIRRORED: i64 = 128
 
 /// A material's flags, in its last float: each face shaded flat (a mesh with no normals), and
 /// the base colour shown unlit.

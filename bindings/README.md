@@ -759,7 +759,8 @@ ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the
 (`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them) — in
 any of glTF's modes, a strip, loop or fan listed (`Primitive.listed`) and lines and points
 drawn by pipelines of their own (`LINE_LIST`, `POINT_LIST`; a line a pixel wide, a point 3 on
-Metal and 1 on Vulkan) — each
+Metal and 1 on Vulkan) — a node whose matrix mirrors it (`MIRRORED`, a negative determinant)
+drawn with clockwise as its front, as glTF has it — each
 primitive in its material for the pose's variant (`material_in(pose.variant)`,
 `KHR_materials_variants`).
 

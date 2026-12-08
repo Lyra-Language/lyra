@@ -1096,4 +1096,71 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	if glowing < 500 {
 		t.Errorf("only %d background pixels round the glowing model are lit by its bloom", glowing)
 	}
+
+	// A one-sided square facing the camera, and the same square on a node scaled -1 in x: the
+	// mirror turns its winding clockwise, which glTF then counts as its front, so it is drawn
+	// (not culled) and lit as the plain one is (not as its back).
+	plain, mirrored := quadShot(t, bin, dir, "plain", []any{1, 1, 1}), quadShot(t, bin, dir, "mirrored", []any{-1, 1, 1})
+	if a := rgbAt(mirrored, 400, 300); near(a, background, 8) {
+		t.Errorf("the mirrored square was culled: its middle is the background %v", a)
+	} else if b := rgbAt(plain, 400, 300); !near(a, b, 6) {
+		t.Errorf("the mirrored square's middle is %v, the plain one's %v: not lit alike", a, b)
+	}
+}
+
+// A shot, head on, of a one-sided 2 × 2 square facing +Z (wound counter-clockwise seen from
+// there) on a node of scale `scale`.
+func quadShot(t *testing.T, bin, dir, name string, scale []any) image.Image {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, v := range []float32{-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1} {
+		binary.Write(&buf, binary.LittleEndian, v)
+	}
+	for _, i := range []uint16{0, 1, 2, 0, 2, 3} {
+		binary.Write(&buf, binary.LittleEndian, i)
+	}
+	data := buf.Bytes()
+	doc := map[string]any{
+		"asset":  map[string]any{"version": "2.0"},
+		"scene":  0,
+		"scenes": []any{map[string]any{"nodes": []any{0}}},
+		"nodes":  []any{map[string]any{"mesh": 0, "scale": scale}},
+		"meshes": []any{map[string]any{"primitives": []any{map[string]any{
+			"attributes": map[string]any{"POSITION": 0, "NORMAL": 1}, "indices": 2}}}},
+		"buffers": []any{map[string]any{"byteLength": len(data),
+			"uri": "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(data)}},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 48},
+			map[string]any{"buffer": 0, "byteOffset": 48, "byteLength": 48},
+			map[string]any{"buffer": 0, "byteOffset": 96, "byteLength": 12},
+		},
+		"accessors": []any{
+			map[string]any{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+				"min": []any{-1, -1, 0}, "max": []any{1, 1, 0}},
+			map[string]any{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+			map[string]any{"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"},
+		},
+	}
+	text, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(dir, name+".gltf")
+	if err := os.WriteFile(model, text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shot := filepath.Join(dir, name+".png")
+	if printed, err := command(t, bin, "--shot", shot, model, "--yaw", "0", "--pitch", "0").CombinedOutput(); err != nil {
+		t.Fatalf("--shot %s: %v\n%s", name, err, printed)
+	}
+	f, err := os.Open(shot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("the %s shot is not a PNG: %v", name, err)
+	}
+	return img
 }

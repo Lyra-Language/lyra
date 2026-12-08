@@ -36,10 +36,12 @@ enum { ENV_LEVELS = 6 };
 // One draw's integers: mesh, five textures (-1 for the default), flags, first joint, and the
 // textures of the extensions' units (-1 for none).
 enum { DRAW_INTS = 17, DRAW_UNITS = 8 };
-enum { FLAG_BLEND = 1, FLAG_DOUBLE_SIDED = 2, FLAG_SKINNED = 8, FLAG_TRANSMIT = 16, FLAG_LINES = 32, FLAG_POINTS = 64 };
-// The mesh pipelines: opaque and blended, each culling back faces or none ([0, 4)), for each of
+enum { FLAG_BLEND = 1, FLAG_DOUBLE_SIDED = 2, FLAG_SKINNED = 8, FLAG_TRANSMIT = 16, FLAG_LINES = 32, FLAG_POINTS = 64,
+       FLAG_MIRRORED = 128 };
+// The mesh pipelines: opaque and blended, each culling back faces or none, each with
+// counter-clockwise or (a mirrored draw's) clockwise its front ([0, 8)), for each of
 // triangles, lines and points.
-enum { SIDES = 4, PIPELINES = SIDES * 3 };
+enum { SIDES = 8, PIPELINES = SIDES * 3 };
 // The material's own textures, the extensions' units, the copy of the frame a transmissive draw
 // refracts, and the environment: SDL_GPU's sixteen samplers a stage, all of them.
 enum { SLOTS = 5, UNITS = 9, SAMPLERS = 16 };
@@ -146,7 +148,7 @@ static SDL_GPUShader *shader(LyraGpu3d *g, const struct LyraShader *s, SDL_GPUSh
 }
 
 static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GPUShader *fs, bool blend, bool cull,
-                                         SDL_GPUPrimitiveType type) {
+                                         bool clockwise, SDL_GPUPrimitiveType type) {
     SDL_GPUVertexBufferDescription buffer = {
         .slot = 0, .pitch = VERTEX_FLOATS * sizeof(float), .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
     };
@@ -186,7 +188,7 @@ static SDL_GPUGraphicsPipeline *pipeline(LyraGpu3d *g, SDL_GPUShader *vs, SDL_GP
         .rasterizer_state = {
             .fill_mode = SDL_GPU_FILLMODE_FILL,
             .cull_mode = cull && type == SDL_GPU_PRIMITIVETYPE_TRIANGLELIST ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE,
-            .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
+            .front_face = clockwise ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
         },
         .multisample_state = { .sample_count = g->samples },
         .depth_stencil_state = {
@@ -355,7 +357,7 @@ LyraGpu3d *lyra_gpu3d_create(SDL_Window *window) {
         SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, SDL_GPU_PRIMITIVETYPE_LINELIST, SDL_GPU_PRIMITIVETYPE_POINTLIST,
     };
     for (int i = 0; made && i < PIPELINES; i++) {
-        g->pipelines[i] = pipeline(g, vs, fs, (i & 1) != 0, (i & 2) != 0, types[i / SIDES]);
+        g->pipelines[i] = pipeline(g, vs, fs, (i & 1) != 0, (i & 2) != 0, (i & 4) != 0, types[i / SIDES]);
         made = g->pipelines[i] != NULL;
     }
     g->point_size = SDL_strcmp(SDL_GetGPUDeviceDriver(device), "metal") == 0 ? 3.0f : 1.0f;
@@ -1057,6 +1059,7 @@ bool lyra_gpu3d_frame(LyraGpu3d *g, const float *clear, const float *camera, con
             copied = true;
         }
         int which = ((flags & FLAG_BLEND) ? 1 : 0) | ((flags & FLAG_DOUBLE_SIDED) ? 0 : 2) |
+                    ((flags & FLAG_MIRRORED) ? 4 : 0) |
                     ((flags & FLAG_POINTS) ? 2 * SIDES : (flags & FLAG_LINES) ? SIDES : 0);
         if (which != bound) {
             SDL_BindGPUGraphicsPipeline(pass, g->pipelines[which]);

@@ -247,6 +247,13 @@ a `--shot` for it.
   the GPU already. The viewer's V steps through them and back to the file's own;
   `--variant` picks one for a shot. A primitive's mappings stop at the last variant they name,
   so a variant past them shows its own material, as one between them that none names does.
+- **A mirrored node** (12/07), for NegativeScaleTest's red X's: a draw whose matrix has a
+  negative determinant (a scale of -1) has its triangles' winding turned clockwise, which glTF
+  counts as its front. Drawn with counter-clockwise as the front anyway, it was culled where
+  it should have shown, and a double-sided one was lit as its back — `gl_FrontFacing` false,
+  the normal turned inward, which made a rough white sphere a mirror. `draw_model` flags it
+  `MIRRORED` and `gpu3d` draws it by a pipeline whose front is clockwise (eight a topology
+  now: blended or not, culling or not, either winding).
 - **Scenes** (12/07), for MultipleScenes: the viewer opens the scene the file names (its
   `scene`), N steps through the others and `--scene` picks one for a shot. Only the framing
   is done again — `Model.scene` already decides which nodes are shown, and every scene's meshes

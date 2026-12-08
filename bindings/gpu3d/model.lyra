@@ -295,6 +295,7 @@ pub let draw_model = (
       if material.double_sided { flags = flags | DOUBLE_SIDED }
       if skinned { flags = flags | SKINNED }
       flags = flags | list_flag(p.mode)
+      if place.determinant() < 0.0 { flags = flags | MIRRORED }
       let (units, bound) = extension_units(material, up.textures)
       var floats: []f32 = []
       for v in place.m { floats.push(v) }
