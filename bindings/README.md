@@ -771,6 +771,8 @@ primitive in its material for the pose's variant (`material_in(pose.variant)`,
   `KHR_lights_punctual`'s placed lights (`LIGHT_FLOATS`, at most `MAX_LIGHTS`) as `mesh.frag`'s
   second uniform block, falling off as the glTF sample viewer has them, a point or spot light's
   intensity and range scaled with the framing's scale so it is as bright where it shines.
+  A node with `EXT_mesh_gpu_instancing`'s instances is drawn once for each (`node.placed`),
+  a draw apiece; a skinned one only by its joints, as before.
   Under any lighting the file's lights and emission are multiplied by `model.light_scale()`, the
   exposure a photometric file (PlaysetLightTest's 1500-candela lamp) needs to fit the screen.
 - **Or an environment map** (`EnvironmentLight`, with the file's lights): image-based lighting,

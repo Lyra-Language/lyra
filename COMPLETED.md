@@ -301,6 +301,13 @@ a `--shot` for it.
   the reader takes a texture's image from the extension where it names one, its own `source`
   being only a fallback then. A test decodes a 16x8 lossless fixture written as its 46 bytes,
   alpha exact. Linux needs `libwebp-dev` (LINUX.md).
+- **Instancing** (12/08), for "SimpleInstancing just shows a single cube":
+  `EXT_mesh_gpu_instancing` (used, not required, so the file opened and drew its node once).
+  A node's instances are read into `Node.instances` from its translation, rotation and scale
+  accessors (normalized integers through the same `floats`), `Node.placed(world)` gives each
+  place, and both the framing's `bounds` and `draw_model` go through them: 125 turned and
+  scaled cubes, framed as one block. Each instance is its own draw — no hardware instancing,
+  which 125 cubes don't need. The read test's fixture carries three instances.
 - **Not read yet**: KTX2 images, left out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL

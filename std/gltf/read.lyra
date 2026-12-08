@@ -4,7 +4,7 @@ import std.json.{ parse_json, JsonValue, JsonNull }
 import std.io.{ read_bytes }
 import std.path
 import std.base64.{ decode }
-import std.math.{ Vec3, Quat, Mat4, mat4_of }
+import std.math.{ Vec3, Quat, Mat4, mat4_of, from_trs }
 
 /// Read a `.gltf` or `.glb` file, with the buffers and images it names beside it.
 ///
@@ -134,7 +134,11 @@ pub let parse_gltf = pure (
   var materials: []Material = []
   for m in field(doc, "materials").elements() { materials.push(material_of(m)) }
   var nodes: []Node = []
-  for n in field(doc, "nodes").elements() { nodes.push(node_of(n)) }
+  for n in field(doc, "nodes").elements() {
+    var node = node_of(n)
+    node.instances = r.instances(n)
+    nodes.push(node)
+  }
   for i in 0..<nodes.len() {
     for c in nodes[i].children {
       if c >= 0 && c < nodes.len() { nodes[c].parent = i }
@@ -368,6 +372,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_diffuse_transmission",
   "KHR_materials_volume_scatter",
   "EXT_texture_webp",
+  "EXT_mesh_gpu_instancing",
 ]
 
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
@@ -448,6 +453,33 @@ impl Reader {
     let (values, w) = self.floats(at)
     if w != width && !(name == "COLOR_0" && w == 3) { return [] }
     values
+  }
+
+  // `EXT_mesh_gpu_instancing`'s instances of node `n`, each its translation, rotation and
+  // scale (any missing their defaults) as one matrix; empty where it has none.
+  let instances = pure (self, n: JsonValue) -> []Mat4 => {
+    let attrs = field(
+      field(field(n, "extensions"), "EXT_mesh_gpu_instancing"),
+      "attributes"
+    )
+    let t = self.attribute(attrs, "TRANSLATION", 3)
+    let r = self.attribute(attrs, "ROTATION", 4)
+    let s = self.attribute(attrs, "SCALE", 3)
+    let count = (t.len() / 3).max(r.len() / 4).max(s.len() / 3)
+    var out: []Mat4 = []
+    for i in 0..<count {
+      let at = if i * 3 + 2 < t.len() {
+        Vec3 { x: t[i * 3], y: t[i * 3 + 1], z: t[i * 3 + 2] }
+      } else { Vec3.zero() }
+      let turn = if i * 4 + 3 < r.len() {
+        Quat { x: r[i * 4], y: r[i * 4 + 1], z: r[i * 4 + 2], w: r[i * 4 + 3] }
+      } else { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+      let size = if i * 3 + 2 < s.len() {
+        Vec3 { x: s[i * 3], y: s[i * 3 + 1], z: s[i * 3 + 2] }
+      } else { Vec3.splat(1.0) }
+      out.push(from_trs(at, turn, size))
+    }
+    out
   }
 
   let ints_of = pure (self, attrs: JsonValue, name: string) -> []u32 => {

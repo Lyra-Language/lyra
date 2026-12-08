@@ -124,6 +124,9 @@ let report = (m: Model) -> void => {
   println("image ${m.images[0].mime} ${m.images[0].bytes.len()} bytes")
   for n in m.nodes {
     println("node ${n.name} parent ${n.parent} children ${n.children.len()} mesh ${n.mesh} skin ${n.skin}")
+    for i in n.placed(Mat4.identity()) {
+      if n.instances.len() > 0 { println("  instance at ${vec(i.point(Vec3.zero()))} x ${f(i.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length())}") }
+    }
   }
   var shown: []string = []
   for n in m.shown_nodes() { shown.push("${n}") }
@@ -275,6 +278,9 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"node j0 parent 0 children 1 mesh -1 skin -1",
 		"node j1 parent 1 children 0 mesh -1 skin -1",
 		"node spline parent 0 children 0 mesh -1 skin -1",
+		"  instance at (1.000 0.000 0.000) x 1.000",
+		"  instance at (3.000 0.000 0.000) x 2.000",
+		"  instance at (3.000 2.000 0.000) x 3.000",
 		// The spline node is hidden by KHR_node_visibility; j0 is shown until the clip hides it.
 		"shown 0 1 2 3 drawn 0 1 2",
 		"world 0 at (0.000 1.000 0.000) x 1.000",
@@ -562,7 +568,9 @@ func gltfFixture() ([]byte, map[string]any) {
 			map[string]any{"name": "j1", "matrix": []any{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 3, 1},
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 0}}},
 			map[string]any{"name": "spline", "camera": 0,
-				"extensions": map[string]any{"KHR_node_visibility": map[string]any{"visible": false}}},
+				"extensions": map[string]any{"KHR_node_visibility": map[string]any{"visible": false},
+					// Three instances: translations and scales from the clip's keys, rotation the default.
+					"EXT_mesh_gpu_instancing": map[string]any{"attributes": map[string]any{"TRANSLATION": 10, "SCALE": 12}}}},
 		},
 		"cameras": []any{
 			map[string]any{"name": "eye", "type": "perspective",

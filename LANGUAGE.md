@@ -536,6 +536,9 @@ refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights`
 a `Directional`, `Point` or `Spot` kind, its colour, intensity, range and cone, the
 extension's defaults filled in) and carried by nodes (`node.light`); `placed_lights(pose, worlds)`
 gives each drawn one (a node `KHR_node_visibility` hides carries none) where its node puts it, shining down the node's −Z.
+**`EXT_mesh_gpu_instancing`'s instances are read** into `node.instances` (a matrix each, from
+its translation, rotation and scale accessors); `node.placed(world)` is every place the node's
+mesh is drawn — `world` alone, or `world` times each instance — which `bounds` frames.
 `model.light_scale()` is what a renderer multiplies the lights and emission by: 1, or, where the
 brightest light intensity or emission (times its strength) is past `PHOTOMETRIC` (256) — real-world
 units, PlaysetLightTest's candela and lux — one over it, an exposure bringing that brightest to 1. **A primitive keeps its file's `mode`** (`POINTS`

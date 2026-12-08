@@ -485,6 +485,20 @@ pub struct Node {
   /// `KHR_node_visibility`: false hides its mesh and every mesh below it, whatever theirs say.
   /// Its lights and cameras stay.
   visible: bool = true,
+  /// `EXT_mesh_gpu_instancing`: where each copy of its mesh is drawn, in the node's own frame;
+  /// empty for one copy where the node is.
+  instances: []Mat4 = [],
+}
+
+impl Node {
+  /// Every place its mesh is drawn, the node being at `world`: once there, or once for each of
+  /// its [Node.instances].
+  pub let placed = pure (self, world: Mat4) -> []Mat4 => {
+    if self.instances.len() == 0 { return [world] }
+    var out: []Mat4 = []
+    for i in self.instances { out.push(world * i) }
+    out
+  }
 }
 
 /// What kind of light a [Light] is: one shining one way everywhere (the sun), or from a point in

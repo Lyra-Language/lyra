@@ -161,21 +161,23 @@ impl Model {
         let skinned = joints.len() > 0 && p.joints.len() == p.positions.len() / 3 * 4 &&
           p.weights.len() == p.joints.len()
         if !skinned {
-          // The box's corners are enough for a rigid mesh.
-          for k in 0..<8 {
-            let c = Vec3 {
-              x: if (k & 1) == 0 { p.min.x } else { p.max.x },
-              y: if (k & 2) == 0 { p.min.y } else { p.max.y },
-              z: if (k & 4) == 0 { p.min.z } else { p.max.z },
-            }
-            let w = worlds[n].point(c)
-            if !any {
-              lo = w
-              hi = w
-              any = true
-            } else {
-              lo = lo.min_each(w)
-              hi = hi.max_each(w)
+          // The box's corners are enough for a rigid mesh, at each place it is drawn.
+          for place in node.placed(worlds[n]) {
+            for k in 0..<8 {
+              let c = Vec3 {
+                x: if (k & 1) == 0 { p.min.x } else { p.max.x },
+                y: if (k & 2) == 0 { p.min.y } else { p.max.y },
+                z: if (k & 4) == 0 { p.min.z } else { p.max.z },
+              }
+              let w = place.point(c)
+              if !any {
+                lo = w
+                hi = w
+                any = true
+              } else {
+                lo = lo.min_each(w)
+                hi = hi.max_each(w)
+              }
             }
           }
           continue
