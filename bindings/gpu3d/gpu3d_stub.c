@@ -31,6 +31,11 @@ bool lyra_gpu3d_frame(void *g, const float *clear, const float *camera, const fl
 }
 void lyra_gpu3d_exposure(void *g, float stops) { (void)g; (void)stops; }
 float lyra_gpu3d_environment_stops(void *g) { (void)g; return 0.0f; }
+bool lyra_gpu3d_environment_cube(void *g, const float *faces, int64_t size, int64_t levels,
+                                 const float *coefficients, const float *rotation, float intensity) {
+    (void)g, (void)faces, (void)size, (void)levels, (void)coefficients, (void)rotation, (void)intensity;
+    return false;
+}
 void lyra_gpu3d_keep_frames(void *g, bool keep) { (void)g; (void)keep; }
 bool lyra_gpu3d_read(void *g, uint32_t *out, int64_t cap, int64_t *w, int64_t *h) {
   (void)g; (void)out; (void)cap; (void)w; (void)h;

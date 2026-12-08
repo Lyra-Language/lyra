@@ -11,6 +11,9 @@ pub struct Pose {
   materials: []Material,
   /// Each node's morph weights: its own, else its mesh's; empty for none.
   weights: [][]f32,
+  /// Each node's own `KHR_node_visibility`; a node is drawn only where it and every node
+  /// above it are visible ([Model.drawn_nodes]).
+  visible: []bool,
 }
 
 impl Pose {
@@ -26,7 +29,9 @@ impl Model {
     var r: []Quat = []
     var s: []Vec3 = []
     var w: [][]f32 = []
+    var v: []bool = []
     for n in self.nodes {
+      v.push(n.visible)
       t.push(n.translation)
       r.push(n.rotation)
       s.push(n.scale)
@@ -39,7 +44,8 @@ impl Model {
       rotations: r,
       scales: s,
       materials: self.materials,
-      weights: w
+      weights: w,
+      visible: v
     }
   }
 
@@ -48,40 +54,34 @@ impl Model {
   pub let posed = pure (self, clip: i64, time: f32) -> Pose => {
     var pose = self.rest_pose()
     if clip < 0 || clip >= self.animations.len() { return pose }
-    for c in self.animations[clip].channels {
-      if c.material >= 0 {
-        if c.material < pose.materials.len() {
-          pose.materials[c.material] = posed_material(pose.materials[c.material], c, time)
-        }
-        continue
-      }
-      if c.node < 0 || c.node >= self.nodes.len() { continue }
-      match c.target {
-        Translation => { pose.translations[c.node] = vec3_of(sample(c, time, 3)) },
-        Scale => { pose.scales[c.node] = vec3_of(sample(c, time, 3)) },
-        Rotation => {
-          let v = sample(c, time, 4)
-          pose.rotations[c.node] = Quat {
-            x: v[0],
-            y: v[1],
-            z: v[2],
-            w: v[3]
-          }.normalized()
-        },
-        Weights => {
-          // As many floats a key as the node's mesh has targets.
-          let per = match c.interpolation {
-            CubicSpline => 3,
-            _ => 1,
-          }
-          if c.times.len() > 0 {
-            pose.weights[c.node] = sample(c, time, c.values.len() / (c.times.len() * per))
-          }
-        },
-        _ => {},
-      }
+    pose = apply(self, pose, self.animations[clip], time)
+    pose
+  }
+
+  /// The rest pose with every clip applied at `time` seconds, each wrapped into its own
+  /// length — a file's clips all playing at once, as the Khronos viewer plays them. A model
+  /// with no clips leaves the rest pose.
+  pub let posed_all = pure (self, time: f32) -> Pose => {
+    var pose = self.rest_pose()
+    for a in self.animations {
+      let t = if a.duration > 0.0 { wrap(time, a.duration) } else { 0.0 }
+      pose = apply(self, pose, a, t)
     }
     pose
+  }
+
+  /// The shown nodes `pose` draws, parents before children: those it hides by
+  /// `KHR_node_visibility`, and every node below one, left out.
+  pub let drawn_nodes = pure (self, pose: Pose) -> []i64 => {
+    var hidden: []bool = [false; self.nodes.len()]
+    var out: []i64 = []
+    for n in self.shown_nodes() {
+      let parent = self.nodes[n].parent
+      let above = parent >= 0 && parent < hidden.len() && hidden[parent]
+      hidden[n] = above || (n < pose.visible.len() && !pose.visible[n])
+      if !hidden[n] { out.push(n) }
+    }
+    out
   }
 
   /// The lights the shown nodes carry, placed by `worlds` (its nodes' world matrices,
@@ -143,12 +143,13 @@ impl Model {
   }
 
   /// The shown scene's bounds under `worlds`, every vertex placed as it is drawn — skinned
-  /// ones by their joints — or `None` for a scene of no geometry.
+  /// ones by their joints — or `None` for a scene of no geometry. A mesh the file hides
+  /// (`KHR_node_visibility`) is left out.
   pub let bounds = pure (self, worlds: []Mat4) -> Maybe<(Vec3, Vec3)> => {
     var lo = Vec3.zero()
     var hi = Vec3.zero()
     var any = false
-    for n in self.shown_nodes() {
+    for n in self.drawn_nodes(self.rest_pose()) {
       let node = self.nodes[n]
       if node.mesh < 0 || node.mesh >= self.meshes.len() { continue }
       let joints = self.joint_matrices(node.skin, worlds)
@@ -373,3 +374,46 @@ let sample = pure (c: Channel, time: f32, width: i64) -> []f32 => {
 }
 
 let vec3_of = pure noalloc (v: []f32) -> Vec3 => Vec3 { x: v[0], y: v[1], z: v[2] }
+
+// Clip `a`'s channels onto `pose` at `time` seconds, each as its interpolation says.
+let apply = pure (self: Model, pose: own Pose, a: Animation, time: f32) -> Pose => {
+  for c in a.channels {
+    if c.material >= 0 {
+      if c.material < pose.materials.len() {
+        pose.materials[c.material] = posed_material(pose.materials[c.material], c, time)
+      }
+      continue
+    }
+    if c.node < 0 || c.node >= self.nodes.len() { continue }
+    match c.target {
+      Translation => { pose.translations[c.node] = vec3_of(sample(c, time, 3)) },
+      Scale => { pose.scales[c.node] = vec3_of(sample(c, time, 3)) },
+      Rotation => {
+        let v = sample(c, time, 4)
+        pose.rotations[c.node] = Quat {
+          x: v[0],
+          y: v[1],
+          z: v[2],
+          w: v[3]
+        }.normalized()
+      },
+      Weights => {
+        // As many floats a key as the node's mesh has targets.
+        let per = match c.interpolation {
+          CubicSpline => 3,
+          _ => 1,
+        }
+        if c.times.len() > 0 {
+          pose.weights[c.node] = sample(c, time, c.values.len() / (c.times.len() * per))
+        }
+      },
+      // A boolean animated by STEP keys, read from its unsigned bytes as 0 or 1.
+      Visible => { pose.visible[c.node] = sample(c, time, 1)[0] >= 0.5 },
+      _ => {},
+    }
+  }
+  pose
+}
+
+/// `v` wrapped into `[0, n)`, for a clip looping at its own length.
+let wrap = pure noalloc (v: f32, n: f32) -> f32 => v - n * f32(f64(v / n).floor())

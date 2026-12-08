@@ -9,6 +9,21 @@ Newest first.
 
 ## Dated log
 
+### 12/07/26 — The gpu3d viewer plays every clip at once
+
+InterpolationTest has nine clips, each animating one cube with one interpolation, and the
+Khronos viewer whose screenshots the sample carries plays them all together — but
+`examples/gpu3d/viewer.lyra` played one clip at a time, the first, the arrow keys stepping
+through the rest, so eight cubes stood still while one blinked.
+
+- **`std.gltf`'s `posed_all`** is the rest pose with every clip applied at one clock, each
+  wrapped into its own length; `posed`'s channel loop is now `apply`, shared by the two, and its
+  output is unchanged (`gltf_test.go`'s golden). The viewer opens a model with every clip
+  playing and Space pausing them, the arrow keys stepping between one clip alone and back
+  (`CLIP_ALL`), and a file's camera moves with the whole pose as before. The frames are the
+  sample's: at a clip's middle two cubes are gone at scale 0, the rotation row turned, the
+  translation row lifted, and a second and third cycle draw the same again.
+
 ### 12/07/26 — CI red since 11/26: an imported `main` ran, and SDL3 that would not link
 
 Two causes, neither in the code under test.
@@ -200,6 +215,29 @@ a `--shot` for it.
   with something to reflect. Venice Sunset, tried first by name, is a waterfront promenade.
   Its sun peaks at 77 million, past a half float, so the upload clamps it to 65504; its mean
   of 0.78 exposes it +0.36 stops.
+- **Node visibility** (12/07), for "CubeVisibility could not open: needs
+  `KHR_node_visibility`": a node's `visible` is read, and animated through
+  `KHR_animation_pointer` (`Target.Visible`, STEP keys of unsigned bytes read as 0 or 1).
+  `drawn_nodes(pose)` is the shown nodes less each hidden one and everything below it — a
+  child's own `visible: true` does not bring it back — and is what `bindings.gpu3d` draws.
+  **Only meshes hide**: a hidden node's lights and cameras stay. The framing's `bounds` leaves
+  out what the rest pose hides, so CubeVisibility's two red cubes, never drawn, don't push the
+  green and blue ones off-centre; the blue one blinks every half second.
+- **A file's own environment** (12/07), `EXT_lights_image_based` (Babylon's and Adobe
+  Dimension's; EnvironmentTest's glTF-IBL carries one): its cube levels resampled into the
+  equirectangular map's levels as they are, its harmonics projected onto ours, the file's
+  environment lighting it in place of the HDR. The spec leaves the frame and the coefficients'
+  sense to Babylon's code, so they were **settled against the sample itself**. The faces are
+  read in Babylon's left-handed frame and upside down (read as OpenGL reads a cube, the
+  hillside hung from the sky). The rotation turns the cube as a quaternion turns a vector: the
+  other way puts the sun in the backdrop, where the sample's screenshot has it behind the
+  camera, glinting in the middle of every chrome and black sphere. **The coefficients are in the
+  usual basis, in that same frame** — read with Babylon's Condon–Shortley signs (its
+  `SphericalPolynomial` negates them), the diffuse light came from below and away from the sun,
+  while the faces' own projection, band by band, has every sign the plain reading has. Their
+  magnitudes are not the faces': the sun is several times stronger in them (the 8-bit RGBD
+  faces clip it near 6.5), which is the light the white spheres take in the screenshot. Not
+  auto-exposed — the HDR's normalising exposure took the sample to washed-out white.
 - **Not read yet**: KTX2 and WebP images, points and lines are left
   out with a note the viewer prints. None is refused.
 

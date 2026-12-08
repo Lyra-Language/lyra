@@ -569,6 +569,18 @@ static void spherical_harmonics(const float *rgb, int w, int h, float sh[SH_FLOA
     }
 }
 
+// `env` (its harmonics in `g->sh` already) as the environment from now on, in place of any
+// before it: exposed by its own mean light where `automatic` (a panorama of any brightness),
+// as it is otherwise (a file's own, whose light is as its author set it).
+static void take_environment(LyraGpu3d *g, SDL_GPUTexture *env, Uint32 levels, bool automatic) {
+    if (g->env) SDL_ReleaseGPUTexture(g->device, g->env);
+    g->env = env;
+    g->env_levels = levels;
+    // The first harmonic times its basis is the mean radiance over the sphere.
+    float mean = 0.282095f * (0.2126f * g->sh[0] + 0.7152f * g->sh[1] + 0.0722f * g->sh[2]);
+    g->env_exposure = automatic && mean > 0.0f ? fminf(fmaxf(1.0f / mean, 1.0f / 256.0f), 256.0f) : 1.0f;
+}
+
 // An environment map lighting the frames from now on: `rgb` (`w` × `h`, three linear floats a
 // pixel, equirectangular as environment.glsl maps it) uploaded as half floats, mipmapped, and
 // prefiltered by prefilter.frag into ENV_LEVELS levels, roughness 0 to 1; its spherical
@@ -638,13 +650,146 @@ bool lyra_gpu3d_environment(LyraGpu3d *g, const float *rgb, int64_t w, int64_t h
     SDL_ReleaseGPUTransferBuffer(g->device, tb);
     SDL_ReleaseGPUTexture(g->device, source);
     SDL_ReleaseGPUGraphicsPipeline(g->device, prefilter);
-    if (g->env) SDL_ReleaseGPUTexture(g->device, g->env);
-    g->env = env;
-    g->env_levels = einfo.num_levels;
     spherical_harmonics(rgb, (int)w, (int)h, g->sh);
-    // The first harmonic times its basis is the mean radiance over the sphere.
-    float mean = 0.282095f * (0.2126f * g->sh[0] + 0.7152f * g->sh[1] + 0.0722f * g->sh[2]);
-    g->env_exposure = mean > 0.0f ? fminf(fmaxf(1.0f / mean, 1.0f / 256.0f), 256.0f) : 1.0f;
+    take_environment(g, env, einfo.num_levels, true);
+    return true;
+}
+
+// The direction a file's cube map (EXT_lights_image_based) is read in for the glTF direction
+// `d`, as Babylon.js reads it: in its left-handed world, whose x is glTF's -x, turned by the
+// light's rotation `q` (x, y, z, w).
+static void cube_direction(const float d[3], const float q[4], float c[3]) {
+    float v[3] = { -d[0], d[1], d[2] };
+    // v + 2w(u × v) + 2u × (u × v), u the quaternion's vector part.
+    float t[3] = {
+        2.0f * (q[1] * v[2] - q[2] * v[1]),
+        2.0f * (q[2] * v[0] - q[0] * v[2]),
+        2.0f * (q[0] * v[1] - q[1] * v[0]),
+    };
+    c[0] = v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]);
+    c[1] = v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]);
+    c[2] = v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0]);
+}
+
+// The light a cube map's level holds toward `c`: `faces` six `s` × `s` faces of three floats a
+// pixel (+X, -X, +Y, -Y, +Z, -Z, each's rows top to bottom), read as OpenGL reads a cube map but
+// each face flipped top to bottom, between the four nearest pixels of the face it falls on.
+static void cube_sample(const float *faces, int s, const float c[3], float out[3]) {
+    float ax = fabsf(c[0]), ay = fabsf(c[1]), az = fabsf(c[2]);
+    int face;
+    float ma, sc, tc;
+    if (ax >= ay && ax >= az) {
+        face = c[0] > 0.0f ? 0 : 1, ma = ax, sc = c[0] > 0.0f ? -c[2] : c[2], tc = -c[1];
+    } else if (ay >= az) {
+        face = c[1] > 0.0f ? 2 : 3, ma = ay, sc = c[0], tc = c[1] > 0.0f ? c[2] : -c[2];
+    } else {
+        face = c[2] > 0.0f ? 4 : 5, ma = az, sc = c[2] > 0.0f ? c[0] : -c[0], tc = -c[1];
+    }
+    float x = (sc / ma + 1.0f) * 0.5f * (float)s - 0.5f;
+    // The extension stores each face upside down, as glTF's texture space has it.
+    float y = (1.0f - tc / ma) * 0.5f * (float)s - 0.5f;
+    x = fminf(fmaxf(x, 0.0f), (float)(s - 1));
+    y = fminf(fmaxf(y, 0.0f), (float)(s - 1));
+    int x0 = (int)x, y0 = (int)y;
+    int x1 = x0 + 1 < s ? x0 + 1 : x0, y1 = y0 + 1 < s ? y0 + 1 : y0;
+    float fx = x - (float)x0, fy = y - (float)y0;
+    const float *f = faces + (size_t)face * (size_t)s * (size_t)s * 3;
+    for (int ch = 0; ch < 3; ch++) {
+        float a = f[((size_t)y0 * s + x0) * 3 + ch], b = f[((size_t)y0 * s + x1) * 3 + ch];
+        float cc = f[((size_t)y1 * s + x0) * 3 + ch], dd = f[((size_t)y1 * s + x1) * 3 + ch];
+        out[ch] = (a + (b - a) * fx) + ((cc + (dd - cc) * fx) - (a + (b - a) * fx)) * fy;
+    }
+}
+
+// A file's harmonics (EXT_lights_image_based: nine RGB triples of the light arriving, in the
+// usual basis, in the frame its cube map is read in — `cube_direction`'s) as mesh.frag's
+// `Lights.sh`: projected onto the same basis in glTF's world by summing them over the sphere,
+// which also turns them as the cube map is turned, then convolved with the cosine and divided
+// by pi as `spherical_harmonics` leaves its own, and scaled. So read, EnvironmentTest's agree in
+// sign, band by band, with its own faces' (COMPLETED.md 12/07).
+static void file_harmonics(const float *coefficients, const float q[4], float intensity, float sh[SH_FLOATS]) {
+    double sum[9][3] = { { 0 } };
+    const int w = 128, h = 64;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float d[3], c[3];
+            double area = pixel_direction(x, y, w, h, d);
+            cube_direction(d, q, c);
+            double from[9] = {
+                0.282095, 0.488603 * c[1], 0.488603 * c[2], 0.488603 * c[0],
+                1.092548 * c[0] * c[1], 1.092548 * c[1] * c[2], 0.315392 * (3.0 * c[2] * c[2] - 1.0),
+                1.092548 * c[0] * c[2], 0.546274 * (c[0] * c[0] - c[1] * c[1]),
+            };
+            double to[9] = {
+                0.282095, 0.488603 * d[1], 0.488603 * d[2], 0.488603 * d[0],
+                1.092548 * d[0] * d[1], 1.092548 * d[1] * d[2], 0.315392 * (3.0 * d[2] * d[2] - 1.0),
+                1.092548 * d[0] * d[2], 0.546274 * (d[0] * d[0] - d[1] * d[1]),
+            };
+            for (int ch = 0; ch < 3; ch++) {
+                double f = 0.0;
+                for (int k = 0; k < 9; k++) f += coefficients[k * 3 + ch] * from[k];
+                for (int k = 0; k < 9; k++) sum[k][ch] += f * to[k] * area;
+            }
+        }
+    const double lobe[9] = { 1.0, 2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25, 0.25 };
+    for (int k = 0; k < 9; k++) {
+        for (int ch = 0; ch < 3; ch++) sh[k * 4 + ch] = (float)(sum[k][ch] * lobe[k] * intensity);
+        sh[k * 4 + 3] = 0.0f;
+    }
+}
+
+// The environment a file carries (EXT_lights_image_based) lighting the frames from now on:
+// `faces` its cube map's `levels` levels, each six faces (as `cube_sample` reads them) of
+// `size` >> level pixels a side, already filtered for roughness 0 to 1, laid out in turn — each
+// level turned into the equirectangular map's matching level, as `rotation` (x, y, z, w) turns
+// it and `intensity` scales it; `coefficients` its 27 harmonics. False where it could not be
+// made.
+bool lyra_gpu3d_environment_cube(LyraGpu3d *g, const float *faces, int64_t size, int64_t levels,
+                                 const float *coefficients, const float *rotation, float intensity) {
+    if (size < 1 || size > 4096 || levels < 1 || (size >> (levels - 1)) < 1) return false;
+    Uint32 w = (Uint32)size * 4, h = (Uint32)size * 2;
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    SDL_GPUTextureCreateInfo info = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = format, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width = w, .height = h, .layer_count_or_depth = 1, .num_levels = (Uint32)levels,
+    };
+    SDL_GPUTexture *env = SDL_CreateGPUTexture(g->device, &info);
+    SDL_GPUTransferBufferCreateInfo tinfo = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = w * h * 8 };
+    SDL_GPUTransferBuffer *tb = env ? SDL_CreateGPUTransferBuffer(g->device, &tinfo) : NULL;
+    if (!tb) {
+        SDL_Log("gpu3d: no environment: %s", SDL_GetError());
+        if (env) SDL_ReleaseGPUTexture(g->device, env);
+        return false;
+    }
+    const float *level_faces = faces;
+    for (Uint32 level = 0; level < (Uint32)levels; level++) {
+        int s = (int)(size >> level);
+        Uint32 lw = w >> level, lh = h >> level;
+        uint16_t *halves = SDL_MapGPUTransferBuffer(g->device, tb, true);
+        for (Uint32 y = 0; y < lh; y++)
+            for (Uint32 x = 0; x < lw; x++) {
+                float d[3], c[3], rgb[3];
+                pixel_direction((int)x, (int)y, (int)lw, (int)lh, d);
+                cube_direction(d, rotation, c);
+                cube_sample(level_faces, s, c, rgb);
+                uint16_t *p = halves + ((size_t)y * lw + x) * 4;
+                for (int ch = 0; ch < 3; ch++) p[ch] = half_of(rgb[ch] * intensity);
+                p[3] = 0x3c00;
+            }
+        SDL_UnmapGPUTransferBuffer(g->device, tb);
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g->device);
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureTransferInfo src = { .transfer_buffer = tb, .pixels_per_row = lw };
+        SDL_GPUTextureRegion dst = { .texture = env, .mip_level = level, .w = lw, .h = lh, .d = 1 };
+        SDL_UploadToGPUTexture(copy, &src, &dst, false);
+        SDL_EndGPUCopyPass(copy);
+        SDL_SubmitGPUCommandBuffer(cmd);
+        level_faces += (size_t)6 * (size_t)s * (size_t)s * 3;
+    }
+    SDL_WaitForGPUIdle(g->device);
+    SDL_ReleaseGPUTransferBuffer(g->device, tb);
+    file_harmonics(coefficients, rotation, intensity, g->sh);
+    take_environment(g, env, (Uint32)levels, false);
     return true;
 }
 

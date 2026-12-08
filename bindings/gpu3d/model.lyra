@@ -241,7 +241,7 @@ pub let draw_model = (
   // How much `transform` scales the model, which a volume's attenuation distance, in the
   // world's units, is scaled by too — as its thickness is, by the whole draw's matrix.
   let scale = transform.direction(Vec3 { x: 1.0, y: 0.0, z: 0.0 }).length()
-  for n in model.shown_nodes() {
+  for n in model.drawn_nodes(pose) {
     let node = model.nodes[n]
     if node.mesh < 0 || node.mesh >= model.meshes.len() || node.mesh >= up.meshes.len() { continue }
     let skin = model.joint_matrices(node.skin, worlds)
@@ -560,6 +560,59 @@ let interleaved = pure (p: Primitive) -> []f32 => {
 }
 
 // An image's pixels as RGBA: PNG or JPEG, by its type or else by its first bytes.
+/// The environment `model`'s shown scene is lit by (`EXT_lights_image_based`) made the
+/// renderer's: its faces decoded — RGBD where a PNG has alpha, each colour after a 2.2 gamma
+/// over its alpha, as Babylon.js (the extension's reference) reads them, plain colour otherwise.
+/// `Err` says why there is none: the scene has no environment, or a face does not decode.
+pub let model_environment = (g: Gpu3d, model: Model) -> Result<void, string> => {
+  let e = model.shown_environment()
+  if e < 0 { return Err("the scene has no environment of its own") }
+  let light = model.environments[e]
+  let size = light.specular_size
+  // Each byte's value after the 2.2 gamma.
+  var linear: []f32 = [0.0; 256]
+  for v in 0..<256 { linear[v] = f32((f64(v) / 255.0).pow(2.2)) }
+  var faces: []f32 = []
+  for level in 0..<light.specular_images.len() {
+    let side = size >> level
+    if light.specular_images[level].len() != 6 { return Err("level ${level} has no six faces") }
+    for i in light.specular_images[level] {
+      if i < 0 || i >= model.images.len() { return Err("a face names no image") }
+      let im = model.images[i]
+      let (w, h, rgba) = match decode_image(im.mime, im.bytes) {
+        Some(d) => d,
+        None => return Err("face \"${im.name}\" does not decode"),
+      }
+      if w != side || h != side { return Err("face \"${im.name}\" is ${w}x${h}, not ${side}x${side}") }
+      let rgbd = im.mime != "image/jpeg" && has_alpha(im.bytes)
+      for p in 0..<(w * h) {
+        let d = if rgbd { f32(rgba[p * 4 + 3]) / 255.0 } else { 1.0 }
+        for c in 0..<3 {
+          let v = linear[i64(rgba[p * 4 + c])]
+          faces.push(if d > 0.0 { v / d } else { v })
+        }
+      }
+    }
+  }
+  if !environment_cube(
+    g,
+    faces,
+    size,
+    light.specular_images.len(),
+    light.irradiance,
+    light.rotation,
+    light.intensity
+  ) {
+    return Err("its cube map could not be put on the GPU")
+  }
+  Ok()
+}
+
+// Whether a PNG's pixels carry alpha: its colour type, byte 25 of the file, is 4 (grey and
+// alpha) or 6 (colour and alpha).
+let has_alpha = pure (bytes: []u8) -> bool =>
+  bytes.len() > 25 && (bytes[25] == 4 || bytes[25] == 6)
+
 let decode_image = (mime: string, bytes: []u8) -> Maybe<(i64, i64, []u8)> => {
   let png = mime == "image/png" || (bytes.len() > 4 && bytes[0] == 137 && bytes[1] == 80)
   let jpeg = mime == "image/jpeg" || (bytes.len() > 3 && bytes[0] == 255 && bytes[1] == 216)

@@ -144,7 +144,11 @@ pub let parse_gltf = pure (
   for s in field(doc, "scenes").elements() {
     scenes.push(Scene {
       name: field(s, "name").as_text().unwrap_or(""),
-      nodes: int_list(field(s, "nodes"))
+      nodes: int_list(field(s, "nodes")),
+      environment: field(
+        field(field(s, "extensions"), "EXT_lights_image_based"),
+        "light"
+      ).as_int().unwrap_or(-1),
     })
   }
   var skins: []Skin = []
@@ -190,7 +194,37 @@ pub let parse_gltf = pure (
       light_of
     ),
     cameras: field(doc, "cameras").elements().map(camera_of),
+    environments: field(
+      field(field(doc, "extensions"), "EXT_lights_image_based"),
+      "lights"
+    ).elements().map(
+      image_light_of
+    ),
   })
+}
+
+// An `EXT_lights_image_based` environment, its defaults the extension's: no turn, intensity 1.
+let image_light_of = pure (l: JsonValue) -> ImageLight => {
+  let r = field(l, "rotation")
+  var levels: [][]i64 = []
+  for faces in field(l, "specularImages").elements() { levels.push(int_list(faces)) }
+  var irradiance: []f32 = []
+  for c in field(l, "irradianceCoefficients").elements() {
+    for k in 0..<3 { irradiance.push(number_at(c, k, 0.0)) }
+  }
+  ImageLight {
+    name: field(l, "name").as_text().unwrap_or(""),
+    rotation: Quat {
+      x: number_at(r, 0, 0.0),
+      y: number_at(r, 1, 0.0),
+      z: number_at(r, 2, 0.0),
+      w: number_at(r, 3, 1.0)
+    },
+    intensity: f32(field(l, "intensity").as_number().unwrap_or(1.0)),
+    irradiance: irradiance,
+    specular_size: field(l, "specularImageSize").as_int().unwrap_or(0),
+    specular_images: levels,
+  }
 }
 
 // A camera, by its type: a perspective one's yfov, aspect ratio (0 for none), znear and zfar (0
@@ -249,6 +283,7 @@ let pointer_target = pure (pointer: string) -> (i64, i64, Target) => {
       "rotation" => (index, -1, Rotation),
       "scale" => (index, -1, Scale),
       "weights" => (index, -1, Weights),
+      "extensions/KHR_node_visibility/visible" => (index, -1, Visible),
       _ => (-1, -1, Unread),
     }
   }
@@ -311,6 +346,8 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_emissive_strength",
   "KHR_mesh_quantization",
   "KHR_animation_pointer",
+  "KHR_node_visibility",
+  "EXT_lights_image_based",
   "KHR_lights_punctual",
   "KHR_materials_transmission",
   "KHR_materials_volume",
@@ -779,6 +816,10 @@ let node_of = pure (n: JsonValue) -> Node => {
     ),
     camera: field(n, "camera").as_int().unwrap_or(-1),
     weights: number_list(field(n, "weights")),
+    visible: field(
+      field(field(n, "extensions"), "KHR_node_visibility"),
+      "visible"
+    ).as_bool().unwrap_or(true),
   }
 }
 

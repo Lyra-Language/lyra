@@ -755,7 +755,8 @@ matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint
 skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upload` decodes a
 model's images (PNG by `std.png`, JPEG by `bindings.jpeg`) and interleaves its primitives;
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
-ones (glTF's `BLEND`) furthest first with depth not written.
+ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows
+(`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them).
 
 - **The lighting is `examples/raylib/gltf_viewer.lyra`'s**, ported to `shaders/mesh.frag`: a
   key and a fill light with GGX specular, a sky-to-ground ambient the occlusion map darkens,
@@ -782,6 +783,15 @@ ones (glTF's `BLEND`) furthest first with depth not written.
   the sky's last float. The
   extensions' ambient terms read it through `ambient_light`/`glossy_light`, so they light by it
   too; the viewer's own lighting is byte for byte what it was.
+- **Or the file's own environment** (`EXT_lights_image_based`): `model_environment(g, model)`
+  decodes the shown scene's cube map — RGBD where a PNG has alpha, each colour after a 2.2
+  gamma over its alpha, as Babylon.js reads it — and `environment_cube` hands it to C, which
+  resamples each level, already filtered for its roughness, into the equirectangular map's
+  matching level (no prefilter pass), and projects the file's harmonics onto `Lights.sh`, both
+  turned by the light's rotation and scaled by its intensity. The cube is read in Babylon's
+  left-handed frame (glTF's -x is its x) with each face upside down, as the extension stores
+  them (`cube_direction`, `cube_sample`). **It is not exposed automatically**: its light is as
+  its author set it, so `environment_stops` is 0 and `exposure` moves it from there.
 - **Transmission refracts** (`KHR_materials_transmission` with `_ior` and `_volume`), as the
   glTF sample viewer and three.js do it, in screen space: at the first `TRANSMIT` draw the frame
   ends its pass, copies what the opaque draws made into `behind` (mipmapped), and goes on over

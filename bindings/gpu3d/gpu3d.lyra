@@ -17,6 +17,7 @@ module bindings.gpu3d
 
 import bindings.sdl3.{ Window }
 import std.ffi.{ cstring_len }
+import std.math.{ Quat }
 
 /// A device, its pipelines, meshes and textures, drawing into one window.
 pub type Gpu3d = ^u8
@@ -147,6 +148,38 @@ pub let environment = (g: Gpu3d, width: i64, height: i64, rgb: []f32) -> bool =>
   unsafe { lyra_gpu3d_environment(g, rgb.data(), width, height) }
 }
 
+/// A model's own environment (`EXT_lights_image_based`) kept as the environment, in place of
+/// any before it: `faces` its cube map's `levels` levels in turn, each six faces (+X, -X, +Y,
+/// -Y, +Z, -Z) of `size` >> level pixels a side, three linear floats a pixel, rows top to
+/// bottom, already filtered for roughness 0 to 1; `coefficients` its 27 harmonics as the file
+/// writes them; turned by `rotation` and scaled by `intensity`. False where it could not be
+/// made (or there is no GPU).
+pub let environment_cube = (
+  g: Gpu3d,
+  faces: []f32,
+  size: i64,
+  levels: i64,
+  coefficients: []f32,
+  rotation: Quat,
+  intensity: f32
+) -> bool => {
+  var want = 0
+  for k in 0..<levels { want += 6 * (size >> k) * (size >> k) * 3 }
+  if size < 1 || levels < 1 || faces.len() < want || coefficients.len() < 27 { return false }
+  let turn = [rotation.x, rotation.y, rotation.z, rotation.w]
+  unsafe {
+    lyra_gpu3d_environment_cube(
+      g,
+      faces.data(),
+      size,
+      levels,
+      coefficients.data(),
+      turn.data(),
+      intensity
+    )
+  }
+}
+
 /// The environment's light (and its backdrop) moved `stops` up or down from its own exposure,
 /// which brings its mean radiance to 1 — what the viewer's own lights give a white surface — so
 /// a dim room and a sunlit field light a model alike. 0 leaves it there.
@@ -248,6 +281,15 @@ unsafe extern lyra_gpu3d_frame: (
 ) -> bool
 unsafe extern lyra_gpu3d_exposure: (g: Gpu3d, stops: f32) -> void
 unsafe extern lyra_gpu3d_environment_stops: (g: Gpu3d) -> f32
+unsafe extern lyra_gpu3d_environment_cube: (
+  g: Gpu3d,
+  faces: ^f32,
+  size: i64,
+  levels: i64,
+  coefficients: ^f32,
+  rotation: ^f32,
+  intensity: f32
+) -> bool
 unsafe extern lyra_gpu3d_keep_frames: (g: Gpu3d, keep: bool) -> void
 unsafe extern lyra_gpu3d_read: (
   g: Gpu3d,

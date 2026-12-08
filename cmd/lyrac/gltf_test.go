@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/png"
 	"maps"
 	"math"
@@ -68,9 +69,9 @@ func TestRun_GltfReadsEveryAccessorNodeSkinAndClip(t *testing.T) {
 		d["buffers"] = []any{map[string]any{"byteLength": len(bin), "uri": "nowhere.bin"}}
 	}))
 
-	program := `import std.gltf.{ read_gltf, morphed, Model, Primitive, Linear, Step, CubicSpline, Opaque, Mask, Blend, Target,
+	program := `import std.gltf.{ read_gltf, morphed, Model, Pose, Primitive, Linear, Step, CubicSpline, Opaque, Mask, Blend, Target,
   Translation, Rotation, Scale, Weights, TextureOffset, TextureRotation, TextureScale,
-  BaseColorFactor, EmissiveFactor, MetallicFactor, RoughnessFactor, EmissiveStrength, Unread, Directional, Point, Spot }
+  BaseColorFactor, EmissiveFactor, MetallicFactor, RoughnessFactor, EmissiveStrength, Visible, Unread, Directional, Point, Spot }
 import std.math.{ Vec3, Quat, Mat4 }
 
 let main = () => {
@@ -124,7 +125,7 @@ let report = (m: Model) -> void => {
   }
   var shown: []string = []
   for n in m.shown_nodes() { shown.push("${n}") }
-  println("shown ${shown.join(" ")}")
+  println("shown ${shown.join(" ")} drawn ${drawn(m, m.rest_pose())}")
   let rest = m.world_matrices(m.rest_pose())
   for i in 0..<rest.len() {
     println("world ${i} at ${vec3_at(rest[i], 12)} x ${f(rest[i].m[0])}")
@@ -156,6 +157,7 @@ let report = (m: Model) -> void => {
     let t = mat.base_color_texture
     println("  offset ${f(t.offset_x)} ${f(t.offset_y)} base ${floats(mat.base_color.slice(0, 4))} rotation ${f(mat.emissive_texture.rotation)} scale ${vec(pose.scales[3])}")
     println("  weights ${floats(pose.weights[0])} vertex 3 ${vertex(morphed(p, pose.weights[0]), 3)}")
+    println("  drawn ${drawn(m, pose)}")
   }
   for l in m.lights {
     let kind = match l.kind {
@@ -167,6 +169,9 @@ let report = (m: Model) -> void => {
   }
   for p in m.placed_lights(rest) {
     println("placed ${p.light.name} at ${vec(p.position)} toward ${vec(p.direction)}")
+  }
+  for e in m.environments {
+    println("environment ${e.name} shown ${m.shown_environment()} turn ${quat(e.rotation)} x ${f(e.intensity)} size ${e.specular_size} levels ${e.specular_images.len()} faces ${e.specular_images[0].len()} harmonics ${e.irradiance.len()} ${f(e.irradiance[1])} ${f(e.irradiance[26])}")
   }
   for c in m.cameras {
     let kind = if c.orthographic { "orthographic" } else { "perspective" }
@@ -182,6 +187,7 @@ let target_name = pure (t: Target) -> string => match t {
   Rotation => "rotation",
   Scale => "scale",
   Weights => "weights",
+  Visible => "visible",
   TextureOffset(s) => "offset ${s}",
   TextureRotation(s) => "rotation ${s}",
   TextureScale(s) => "scale ${s}",
@@ -191,6 +197,12 @@ let target_name = pure (t: Target) -> string => match t {
   RoughnessFactor => "roughness",
   EmissiveStrength => "strength",
   Unread => "unread",
+}
+
+let drawn = pure (m: Model, pose: Pose) -> string => {
+  var out: []string = []
+  for n in m.drawn_nodes(pose) { out.push("${n}") }
+  out.join(" ")
 }
 
 let f = pure (x: f32) -> string => f64(x).to_fixed(3)
@@ -254,7 +266,8 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		"node j0 parent 0 children 1 mesh -1 skin -1",
 		"node j1 parent 1 children 0 mesh -1 skin -1",
 		"node spline parent 0 children 0 mesh -1 skin -1",
-		"shown 0 1 2 3",
+		// The spline node is hidden by KHR_node_visibility; j0 is shown until the clip hides it.
+		"shown 0 1 2 3 drawn 0 1 2",
 		"world 0 at (0.000 1.000 0.000) x 1.000",
 		"world 1 at (1.000 1.000 0.000) x 1.000",
 		"world 2 at (1.000 1.000 3.000) x 2.000",
@@ -266,7 +279,7 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		// The mesh's default weight, a quarter of the offset.
 		"rest weights 0.250 vertex 3 (1.000 1.000 0.500)",
 		"bounds (1.000 1.000 0.000) to (2.000 3.000 3.000)",
-		"clip walk 11 channels over 2.000",
+		"clip walk 12 channels over 2.000",
 		"channel node 1 material -1 linear translation 3 keys 9 values",
 		"channel node 3 material -1 linear rotation 3 keys 12 values",
 		"channel node 1 material -1 step scale 3 keys 9 values",
@@ -281,21 +294,27 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		// A pointer to a property no channel animates (dispersion), kept unread.
 		"channel node -1 material -1 linear unread 3 keys 6 values",
 		"channel node 0 material -1 linear weights 3 keys 3 values",
+		// KHR_node_visibility through a pointer, its keys unsigned bytes.
+		"channel node 1 material -1 step visible 3 keys 3 values",
 		// t 0.5: translation halfway from (1,0,0) to (3,0,0); rotation halfway to 90° about z
 		// (45°); scale still key 0's; the spline's x by Hermite.
 		"at 0.500: (2.000 0.000 0.000) (0.000 0.000 " + fx(s225) + " " + fx(c225) + ") (1.000 1.000 1.000) (" + fx(cubic(0, 4, 2, -2)) + " 0.000 0.000)",
 		// The colour is a straight blend, not slerped as a rotation's four floats are.
 		"  offset 0.250 0.125 base 0.500 0.500 0.000 1.000 rotation 0.500 scale (1.000 1.000 1.000)",
 		"  weights 0.500 vertex 3 (1.000 1.000 1.000)",
+		"  drawn 0 1 2",
 		// t 1.5: translation halfway from (3,0,0) to (3,2,0); rotation halfway from 90° to
 		// 180° (135°); scale key 1's; the spline from key 1 to key 2.
 		"at 1.500: (3.000 1.000 0.000) (0.000 0.000 " + fx(math.Sin(3*math.Pi/8)) + " " + fx(math.Cos(3*math.Pi/8)) + ") (2.000 2.000 2.000) (" + fx(cubic(2, 0, 2, 6)) + " 0.000 0.000)",
 		"  offset 0.750 0.625 base 0.000 0.500 0.500 0.750 rotation 1.500 scale (2.000 2.000 2.000)",
 		"  weights 1.500 vertex 3 (1.000 1.000 3.000)",
+		// j0 hidden, and j1 below it with it.
+		"  drawn 0",
 		// Past the end, every channel holds its last key.
 		"at 9.000: (3.000 2.000 0.000) (0.000 0.000 1.000 0.000) (3.000 3.000 3.000) (2.000 0.000 0.000)",
 		"  offset 1.000 1.000 base 0.000 0.000 1.000 0.500 rotation 2.000 scale (3.000 3.000 3.000)",
 		"  weights 2.000 vertex 3 (1.000 1.000 4.000)",
+		"  drawn 0 1 2",
 		// A spot as written, and a directional light with the extension's defaults.
 		"light torch spot (1.000 0.500 0.250) x 20.000 range 9.000 cone 0.200 to 0.500",
 		"light  directional (1.000 1.000 1.000) x 1.000 range 0.000 cone 0.000 to " + fx(math.Pi/4),
@@ -303,6 +322,8 @@ let vec3_at = pure (m: Mat4, at: i64) -> string => "(${f(m.m[at])} ${f(m.m[at + 
 		// under its matrix's scale of 2, each down its -Z, unit length.
 		"placed  at (0.000 1.000 0.000) toward (0.000 0.000 -1.000)",
 		"placed torch at (1.000 1.000 3.000) toward (0.000 0.000 -1.000)",
+		// EXT_lights_image_based's light, which the scene names; its harmonics flattened.
+		"environment sky shown 0 turn (0.000 0.600 0.000 0.800) x 2.000 size 1 levels 1 faces 6 harmonics 27 0.500 8.250",
 		// A perspective camera and an orthographic one as written, and a perspective one with
 		// glTF's defaults left to the viewport: no aspect ratio, no far plane.
 		"camera eye perspective yfov 0.500 aspect 1.500 mag 1.000 1.000 depth 0.100 to 50.000",
@@ -447,6 +468,11 @@ func gltfFixture() ([]byte, map[string]any) {
 	start = b.Len()
 	le([3]float32{0, 0, 2})
 	view(start, 0, 0)
+	// View 18: KHR_node_visibility's keys, unsigned bytes — shown, hidden, shown.
+	start = b.Len()
+	le([]uint8{1, 0, 1})
+	pad()
+	view(start, 0, 0)
 
 	acc := func(v, offset, count int, ctype int, typ string, extra map[string]any) map[string]any {
 		a := map[string]any{"bufferView": v, "byteOffset": offset, "count": count, "componentType": ctype, "type": typ}
@@ -481,30 +507,44 @@ func gltfFixture() ([]byte, map[string]any) {
 			"indices": map[string]any{"bufferView": 16, "componentType": 5121},
 			"values":  map[string]any{"bufferView": 17},
 		}},
+		acc(18, 0, 3, 5121, "SCALAR", nil),
 	}
 	pointer := func(sampler int, to string) map[string]any {
 		return map[string]any{"sampler": sampler, "target": map[string]any{"path": "pointer", "extensions": map[string]any{
 			"KHR_animation_pointer": map[string]any{"pointer": to},
 		}}}
 	}
+	// EXT_lights_image_based's harmonics: nine triples, k, k + 0.5, k + 0.25.
+	var irradiance []any
+	for k := range 9 {
+		irradiance = append(irradiance, []any{k, float64(k) + 0.5, float64(k) + 0.25})
+	}
 	attrs := map[string]any{"POSITION": 0, "TEXCOORD_0": 1, "JOINTS_0": 2, "WEIGHTS_0": 3, "NORMAL": 4}
 	doc := map[string]any{
 		"asset":              map[string]any{"version": "2.0"},
-		"extensionsRequired": []any{"KHR_texture_transform", "KHR_animation_pointer", "KHR_lights_punctual"},
+		"extensionsRequired": []any{"KHR_texture_transform", "KHR_animation_pointer", "KHR_lights_punctual", "KHR_node_visibility"},
 		"scene":              0,
 		"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"lights": []any{
 			map[string]any{"name": "torch", "type": "spot", "color": []any{1, 0.5, 0.25}, "intensity": 20, "range": 9,
 				"spot": map[string]any{"innerConeAngle": 0.2, "outerConeAngle": 0.5}},
 			map[string]any{"type": "directional"},
-		}}},
-		"scenes": []any{map[string]any{"nodes": []any{0}}},
+		}},
+			"EXT_lights_image_based": map[string]any{"lights": []any{map[string]any{
+				"name": "sky", "rotation": []any{0, 0.6, 0, 0.8}, "intensity": 2, "specularImageSize": 1,
+				"specularImages":         []any{[]any{0, 0, 0, 0, 0, 0}},
+				"irradianceCoefficients": irradiance,
+			}}},
+		},
+		"scenes": []any{map[string]any{"nodes": []any{0},
+			"extensions": map[string]any{"EXT_lights_image_based": map[string]any{"light": 0}}}},
 		"nodes": []any{
 			map[string]any{"name": "root", "children": []any{1, 3}, "translation": []any{0, 1, 0}, "mesh": 0, "skin": 0,
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 1}}},
 			map[string]any{"name": "j0", "children": []any{2}, "translation": []any{1, 0, 0}, "camera": 1},
 			map[string]any{"name": "j1", "matrix": []any{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 3, 1},
 				"extensions": map[string]any{"KHR_lights_punctual": map[string]any{"light": 0}}},
-			map[string]any{"name": "spline", "camera": 0},
+			map[string]any{"name": "spline", "camera": 0,
+				"extensions": map[string]any{"KHR_node_visibility": map[string]any{"visible": false}}},
 		},
 		"cameras": []any{
 			map[string]any{"name": "eye", "type": "perspective",
@@ -572,6 +612,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				map[string]any{"input": 9, "output": 14},
 				map[string]any{"input": 9, "output": 15},
 				map[string]any{"input": 9, "output": 16},
+				map[string]any{"input": 9, "output": 18, "interpolation": "STEP"},
 			},
 			"channels": []any{
 				map[string]any{"sampler": 0, "target": map[string]any{"node": 1, "path": "translation"}},
@@ -585,6 +626,7 @@ func gltfFixture() ([]byte, map[string]any) {
 				pointer(2, "/nodes/3/scale"),
 				pointer(4, "/materials/0/extensions/KHR_materials_dispersion/dispersion"),
 				map[string]any{"sampler": 6, "target": map[string]any{"node": 0, "path": "weights"}},
+				pointer(7, "/nodes/1/extensions/KHR_node_visibility/visible"),
 			},
 		}},
 		"accessors":   accessors,
@@ -818,6 +860,93 @@ func TestRun_Gpu3dViewerChecksAndShoots(t *testing.T) {
 	}
 	if a, b := rgbAt(litFrame, 0, 0), rgbAt(darkerFrame, 0, 0); b[2]+20 > a[2] {
 		t.Errorf("two stops down, the top corner is %v, not darker than %v", b, a)
+	}
+
+	// A file's own environment (EXT_lights_image_based) lights it in place of `--env`'s: a cube
+	// map of RGBD faces (alpha 128, so each colour doubled), sky blue above the horizon and red
+	// below, each face stored upside down as the extension has it — so the top corners must look
+	// up into the blue. Its first level 4 pixels a side, its second 2.
+	face := func(side int, top, bottom [3]uint8) string {
+		img := image.NewNRGBA(image.Rect(0, 0, side, side))
+		for y := range side {
+			for x := range side {
+				// Upside down: the top of the face in its last rows.
+				c := bottom
+				if y >= side/2 {
+					c = top
+				}
+				img.SetNRGBA(x, y, color.NRGBA{c[0], c[1], c[2], 128})
+			}
+		}
+		var b bytes.Buffer
+		png.Encode(&b, img)
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	blue, red := [3]uint8{40, 90, 200}, [3]uint8{200, 40, 30}
+	var faceImages []any
+	var levels []any
+	for _, side := range []int{4, 2} {
+		var faces []any
+		for f := range 6 {
+			top, bottom := blue, red
+			if f == 2 {
+				bottom = blue // +Y: all sky
+			} else if f == 3 {
+				top = red // -Y: all ground
+			}
+			faces = append(faces, len(faceImages))
+			faceImages = append(faceImages, map[string]any{"uri": face(side, top, bottom)})
+		}
+		levels = append(levels, faces)
+	}
+	fixBin, fixDoc := gltfFixture()
+	carrying := filepath.Join(dir, "carrying.gltf")
+	if err := os.WriteFile(carrying, gltfWith(fixDoc, func(d map[string]any) {
+		d["buffers"] = []any{map[string]any{"byteLength": len(fixBin), "uri": "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(fixBin)}}
+		d["images"] = append([]any{map[string]any{"uri": face(1, blue, blue)}}, faceImages...)
+		for _, l := range levels {
+			for i := range l.([]any) {
+				l.([]any)[i] = l.([]any)[i].(int) + 1
+			}
+		}
+		light := d["extensions"].(map[string]any)["EXT_lights_image_based"].(map[string]any)["lights"].([]any)[0].(map[string]any)
+		light["specularImageSize"] = 4
+		light["specularImages"] = levels
+		light["rotation"] = []any{0, 0, 0, 1}
+		light["intensity"] = 1
+	}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(dir, "own.png")
+	printed, err = command(t, bin, "--shot", own, carrying, "--env-lit", "--env", env).CombinedOutput()
+	if err != nil {
+		t.Fatalf("--shot --env-lit with its own environment: %v\n%s", err, printed)
+	}
+	if strings.Contains(string(printed), "not used") {
+		t.Errorf("its own environment was not used:\n%s", printed)
+	}
+	o, err := os.Open(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	ownFrame, err := png.Decode(o)
+	if err != nil {
+		t.Fatalf("the shot by its own environment is not a PNG: %v", err)
+	}
+	for _, p := range [][2]int{{0, 0}, {799, 0}} {
+		if c := rgbAt(ownFrame, p[0], p[1]); c[2] <= c[0]+40 {
+			t.Errorf("by its own environment, the top corner %v is %v, not its sky's blue", p, c)
+		}
+	}
+	for _, p := range [][2]int{{0, 599}, {799, 599}} {
+		if c := rgbAt(ownFrame, p[0], p[1]); c[0] <= c[2]+40 {
+			t.Errorf("by its own environment, the bottom corner %v is %v, not its ground's red", p, c)
+		}
+	}
+	// The same panorama's sky as the HDR's, but not the same light: not the HDR's frame.
+	if a, b := rgbAt(litFrame, 0, 0), rgbAt(ownFrame, 0, 0); a == b {
+		t.Errorf("the shot by its own environment has the HDR's corner %v", a)
 	}
 
 	// At emissive strength 1 nothing is brighter than the screen shows, so nothing glows: the

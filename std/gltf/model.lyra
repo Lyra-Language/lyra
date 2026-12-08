@@ -2,7 +2,7 @@ module std.gltf
 //! glTF 2.0 models: [read_gltf] reads a `.gltf` (its buffers and images beside it, or
 //! embedded as data URIs) or a `.glb` into a [Model] — meshes with their vertex data already
 //! decoded to plain arrays, materials, images as their encoded bytes, the node tree, skins and
-//! animation clips — and [posed], [world_matrices] and [joint_matrices] move it.
+//! animation clips — and [posed], [posed_all], [world_matrices] and [joint_matrices] move it.
 //!
 //! ```
 //! import std.gltf.{ read_gltf, rest_pose, world_matrices }
@@ -56,6 +56,8 @@ pub struct Model {
   lights: []Light = [],
   /// The file's cameras, which nodes place ([Node.camera]).
   cameras: []Camera = [],
+  /// `EXT_lights_image_based`'s environments, which a scene lights by ([Scene.environment]).
+  environments: []ImageLight = [],
 }
 
 /// A mesh: its primitives, each drawn on its own with its own material.
@@ -414,6 +416,9 @@ pub struct Node {
   camera: i64 = -1,
   /// Its mesh's morph weights, where the node sets its own; empty to take the mesh's.
   weights: []f32 = [],
+  /// `KHR_node_visibility`: false hides its mesh and every mesh below it, whatever theirs say.
+  /// Its lights and cameras stay.
+  visible: bool = true,
 }
 
 /// What kind of light a [Light] is: one shining one way everywhere (the sun), or from a point in
@@ -470,6 +475,29 @@ pub struct PlacedCamera {
 pub struct Scene {
   name: string,
   nodes: []i64,
+  /// Into [Model.environments], -1 for none: the image-based light the scene is lit by.
+  environment: i64 = -1,
+}
+
+/// An `EXT_lights_image_based` environment: a cube map of the light from every way, already
+/// filtered for each roughness, and its diffuse light as spherical harmonics — of the light
+/// arriving (a renderer convolves them with the cosine itself), in the frame the cube map is
+/// read in. That frame is Babylon.js's (the extension's reference), left-handed: its x is
+/// glTF's -x. Each face is stored upside down.
+pub struct ImageLight {
+  name: string,
+  /// Turns the environment, as Babylon turns it.
+  rotation: Quat,
+  /// Scales its light, diffuse and specular.
+  intensity: f32,
+  /// Nine RGB triples, `l00`, `l1-1`, `l10`, `l11`, `l2-2`, `l2-1`, `l20`, `l21`, `l22`: 27 floats.
+  irradiance: []f32,
+  /// The width of the first level's faces, in pixels.
+  specular_size: i64,
+  /// Each level's six faces as images (+X, -X, +Y, -Y, +Z, -Z), the first for roughness 0 and
+  /// the last for 1, evenly between. A PNG with alpha is RGBD (each colour over its alpha, after
+  /// a 2.2 gamma); a JPEG or one without alpha is plain colour.
+  specular_images: [][]i64,
 }
 
 /// A skeleton: the nodes that are its joints and, for each, the inverse of its world
@@ -481,14 +509,16 @@ pub struct Skin {
 }
 
 /// What a channel moves: a node's translation, rotation, scale or morph weights; or, through
-/// `KHR_animation_pointer`, a property of a material — a texture slot's `KHR_texture_transform`
-/// (the slot numbered as [BASE_COLOR_SLOT] and the rest), or a factor. [Unread] is a pointer to
-/// anything else: kept, so a clip's length is right, and applied to nothing.
+/// `KHR_animation_pointer`, a node's `KHR_node_visibility` ([Visible]) or a property of a
+/// material — a texture slot's `KHR_texture_transform` (the slot numbered as [BASE_COLOR_SLOT]
+/// and the rest), or a factor. [Unread] is a pointer to anything else: kept, so a clip's
+/// length is right, and applied to nothing.
 pub data Target =
   Translation
   | Rotation
   | Scale
   | Weights
+  | Visible
   | TextureOffset(i64)
   | TextureRotation(i64)
   | TextureScale(i64)
@@ -565,6 +595,13 @@ impl Model {
       }
     }
     out
+  }
+
+  /// The environment the shown scene is lit by, or -1 for none.
+  pub let shown_environment = pure (self) -> i64 => {
+    if self.scene < 0 || self.scene >= self.scenes.len() { return -1 }
+    let e = self.scenes[self.scene].environment
+    if e >= 0 && e < self.environments.len() { e } else { -1 }
   }
 
   /// Material `i`, or glTF's default for -1 or one the file lacks.

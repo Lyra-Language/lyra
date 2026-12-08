@@ -11,8 +11,9 @@ module main
 //!
 //! **Drag to turn it, scroll to zoom.** Right- or middle-drag (or Shift-drag) pans the camera,
 //! the model following the pointer; W and S (or the up and down arrows) move it forward and
-//! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an animated model, the arrow keys
-//! step between its clips, L steps the lighting from the viewer's own to the file's lights
+//! back, A and D left and right, Q and E down and up, Shift faster. Space plays and pauses an
+//! animated model, every clip at once as the Khronos viewer plays them — the arrow keys step
+//! between one clip alone and back — L steps the lighting from the viewer's own to the file's lights
 //! alone (`KHR_lights_punctual`, where it has any) to an environment map (image-based lighting,
 //! with the file's lights) to none (each material shown unlit), - and = take the environment's
 //! exposure down and up half a stop from its own (which brings its mean light to the viewer's
@@ -31,7 +32,10 @@ module main
 //! **The environment** is a Radiance HDR panorama, `--env`'s or [DEFAULT_ENVIRONMENT] (Poly
 //! Haven's San Giuseppe Bridge, a Venice canal in sun, CC0, at 2k), read by `std.hdr` and prefiltered on the GPU
 //! (`bindings.gpu3d`'s `environment`); it is how the Khronos sample viewer, whose screenshots
-//! the sample models carry, lights them. `--env-lit` draws a shot by it.
+//! the sample models carry, lights them. `--env-lit` draws a shot by it. **A file carrying its
+//! own** (`EXT_lights_image_based`, a cube map and harmonics its scene names) is lit by that
+//! instead, as its author set it — not exposed to a mean of 1 — and the HDR comes back for the
+//! next file without one.
 //!
 //! **Everything about the model is Lyra's**: `std.gltf` (or `std.obj`) reads it, poses it at a
 //! clip's time and works out its joints; `bindings.gpu3d` only keeps vertex buffers and textures
@@ -61,6 +65,7 @@ import bindings.gpu3d.{
   file_camera,
   draw_model,
   environment,
+  model_environment,
   exposure,
   environment_stops,
   Lighting,
@@ -347,9 +352,15 @@ let say_exposure = (g: Gpu3d, stops: f32, has_environment: bool) -> void => {
 /// `x` to two places, with its sign.
 let signed = pure (x: f32) -> string => if x < 0.0 { two(x) } else { "+${two(x)}" }
 
-/// The model at `clip`'s `time` (its rest pose for -1).
+/// The model at `clip`'s `time` ([CLIP_ALL] for every clip at once, its rest pose for -1).
 let pose_at = pure (o: ref Opened, clip: i64, time: f32) -> Pose =>
-  if clip < 0 { o.model.rest_pose() } else { o.model.posed(clip, time) }
+  if clip == CLIP_ALL {
+    o.model.posed_all(time)
+  } else if clip < 0 {
+    o.model.rest_pose()
+  } else {
+    o.model.posed(clip, time)
+  }
 
 /// The model's nodes' world transforms at `clip`'s `time`.
 let worlds_at = pure (o: ref Opened, clip: i64, time: f32) -> []Mat4 =>
@@ -444,6 +455,10 @@ let axis = pure noalloc (plus: bool, minus: bool) -> f32 =>
 // The window
 // ---------------------------------------------------------------------------------------
 
+/// Every clip at once, as the Khronos viewer plays them: what [Viewing.clip] is for a model
+/// with clips, and what the arrow keys step back to after the last.
+const CLIP_ALL: i64 = -2
+
 /// The viewer's state between frames.
 struct Viewing {
   yaw: f32,
@@ -456,9 +471,10 @@ struct Viewing {
   panning: bool,
   last_x: f32,
   last_y: f32,
+  /// The clip it plays: [CLIP_ALL] for every clip at once, -1 for none, or one clip's number.
   clip: i64,
   playing: bool,
-  /// Seconds into the clip.
+  /// Seconds played: into the clip, or for [CLIP_ALL] the clock every clip is played at.
   time: f32,
   /// How it is lit: [VIEWER_LIGHTS], [FILE_LIGHTS], [ENVIRONMENT] or [NO_LIGHTS].
   lighting: i64,
@@ -513,10 +529,23 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
     },
   }
   println("drawing with ${driver(g)}")
-  let has_environment = load_environment(g, environment_at)
+  var has_environment = load_environment(g, environment_at)
+  // Whether the environment is the open model's own (EXT_lights_image_based), not the HDR's.
+  var own_environment = false
   var opened: Maybe<Opened> = None
   var v = fresh()
-  if paths.len() > 0 { opened = swap_model(g, window, opened, paths[0]) }
+  if paths.len() > 0 {
+    opened = swap_model(g, window, opened, paths[0])
+    let (has, own) = environment_for(
+      g,
+      opened,
+      environment_at,
+      has_environment,
+      own_environment
+    )
+    has_environment = has
+    own_environment = own
+  }
   if opened.is_some() { v = started(opened) }
   var last = ticks_ns()
   var running = true
@@ -545,7 +574,9 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
               println(match v.lighting {
                 0 => "lit by the viewer's lights",
                 1 => "lit by the file's own lights alone",
-                2 => "lit by the environment (and the file's own lights)",
+                2 => if own_environment {
+                  "lit by the file's own environment (and its lights)"
+                } else { "lit by the environment (and the file's own lights)" },
                 _ => "unlit",
               })
             } else if k == KEY_MINUS || k == KEY_EQUALS {
@@ -563,7 +594,22 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
             } else if k == KEY_RIGHT || k == KEY_LEFT {
               let n = clip_count(opened)
               if n > 0 {
-                v.clip = (v.clip + (if k == KEY_RIGHT { 1 } else { n - 1 })) % n
+                // The states are every clip at once, then each alone; the keys step around them.
+                v.clip = if k == KEY_RIGHT {
+                  if v.clip == CLIP_ALL {
+                    0
+                  } else if v.clip + 1 >= n {
+                    CLIP_ALL
+                  } else {
+                    v.clip + 1
+                  }
+                } else if v.clip == CLIP_ALL {
+                  n - 1
+                } else if v.clip == 0 {
+                  CLIP_ALL
+                } else {
+                  v.clip - 1
+                }
                 v.time = 0.0
                 say_clip(opened, v.clip)
               }
@@ -598,6 +644,15 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
           },
           DropFile(path) => {
             opened = swap_model(g, window, opened, path)
+            let (has, own) = environment_for(
+              g,
+              opened,
+              environment_at,
+              has_environment,
+              own_environment
+            )
+            has_environment = has
+            own_environment = own
             v = started(opened)
           },
           _ => {},
@@ -611,7 +666,10 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
     v.moved = v.moved + held_move(dt)
     match opened {
       Some(o) => {
-        if v.playing && v.clip >= 0 {
+        if v.playing && v.clip == CLIP_ALL {
+          // One clock for every clip; [posed_all] wraps it into each clip's own length.
+          v.time += dt
+        } else if v.playing && v.clip >= 0 {
           let length = o.model.animations[v.clip].duration
           v.time = if length > 0.0 { wrap(v.time + dt, length) } else { 0.0 }
         }
@@ -658,6 +716,31 @@ let run_viewer = (paths: []string, environment_at: string) -> u8 => {
   0
 }
 
+/// The environment for the model open: its own where its scene has one
+/// (`EXT_lights_image_based`), else the HDR at `hdr` — read again only if the model before had
+/// its own in its place. Whether there is one, and whether it is the model's.
+let environment_for = (
+  g: Gpu3d,
+  opened: Maybe<Opened>,
+  hdr: string,
+  has: bool,
+  own: bool
+) -> (bool, bool) => {
+  match opened {
+    Some(o) => if o.model.shown_environment() >= 0 {
+      match model_environment(g, o.model) {
+        Ok() => {
+          println("  it carries its own environment, which L lights it by")
+          return (true, true)
+        },
+        Err(why) => println("  its own environment is not used: ${why}"),
+      }
+    },
+    None => {},
+  }
+  if own { (load_environment(g, hdr), false) } else { (has, own) }
+}
+
 /// The model at `path` in place of the one open, which is let go; the old one stays if the new
 /// one cannot be read, and the window says which is shown.
 let swap_model = (
@@ -684,12 +767,12 @@ let swap_model = (
   }
 }
 
-/// A fresh view of a model just opened: its first clip playing, if it has one.
+/// A fresh view of a model just opened: every clip playing at once, if it has any.
 let started = (opened: Maybe<Opened>) -> Viewing => {
   var v = fresh()
   if clip_count(opened) > 0 {
-    v.clip = 0
-    say_clip(opened, 0)
+    v.clip = CLIP_ALL
+    say_clip(opened, CLIP_ALL)
   }
   v
 }
@@ -701,6 +784,10 @@ let clip_count = pure (opened: Maybe<Opened>) -> i64 => match opened {
 
 let say_clip = (opened: Maybe<Opened>, clip: i64) -> void => match opened {
   Some(o) => {
+    if clip == CLIP_ALL {
+      println("  every clip at once (${o.model.animations.len()} clips)")
+      return
+    }
     let a = o.model.animations[clip]
     println("  clip ${clip}: ${if a.name == "" { "(unnamed)" } else { a.name }}, ${two(a.duration)}s")
   },
@@ -768,6 +855,19 @@ let number_flag = pure (args: []string, name: string, fallback: f32) -> f32 =>
     name
   ).map((v) => f32(v.parse_f64().unwrap_or(f64(fallback)))).unwrap_or(fallback)
 
+/// Whether `model`'s own environment (`EXT_lights_image_based`) is now the renderer's; why not,
+/// said, where its scene has one that cannot be used.
+let lit_by_own_environment = (g: Gpu3d, model: Model) -> bool => {
+  if model.shown_environment() < 0 { return false }
+  match model_environment(g, model) {
+    Ok() => true,
+    Err(why) => {
+      println("its own environment is not used: ${why}")
+      false
+    },
+  }
+}
+
 /// Draw the model once, turned and zoomed as `turn` says (the reference's view by default), at
 /// `clip`'s `time` (-1: its rest pose), and write the frame to `out` as a PNG.
 let run_shot = (
@@ -791,7 +891,10 @@ let run_shot = (
     if lighting == FILE_LIGHTS && o.model.lights.len() == 0 {
       println("${path} has no lights of its own")
     }
-    if lighting == ENVIRONMENT && !load_environment(g, environment_at) { return 1 }
+    if lighting == ENVIRONMENT && !lit_by_own_environment(g, o.model) &&
+      !load_environment(g, environment_at) {
+      return 1
+    }
     exposure(g, stops)
     match drawn(
       g,
