@@ -771,6 +771,8 @@ primitive in its material for the pose's variant (`material_in(pose.variant)`,
   `KHR_lights_punctual`'s placed lights (`LIGHT_FLOATS`, at most `MAX_LIGHTS`) as `mesh.frag`'s
   second uniform block, falling off as the glTF sample viewer has them, a point or spot light's
   intensity and range scaled with the framing's scale so it is as bright where it shines.
+  Under any lighting the file's lights and emission are multiplied by `model.light_scale()`, the
+  exposure a photometric file (PlaysetLightTest's 1500-candela lamp) needs to fit the screen.
 - **Or an environment map** (`EnvironmentLight`, with the file's lights): image-based lighting,
   as the glTF sample viewer lights the screenshots the samples carry. `environment(g, w, h, rgb)`
   takes an equirectangular panorama of linear floats (`std.hdr` reads one; the viewer's default

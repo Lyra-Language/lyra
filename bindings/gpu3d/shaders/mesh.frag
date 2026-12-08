@@ -170,7 +170,11 @@ vec4 ext_texel(int slot) {
 }
 
 // The tangent frame rebuilt per pixel from the derivatives of the position and `uv`
-// (Schüler's cotangent frame), for vertices without tangents; false where degenerate.
+// (Schüler's cotangent frame), for vertices without tangents; false where degenerate. Schüler
+// leaves out the determinant the gradients are divided by, whose sign is which way the surface
+// faces on screen — positive in GL, but Vulkan's and Metal's screen y runs down, which turned
+// both axes round; its sign is put back. And the bitangent is the way v falls, not rises: glTF's
+// v runs down the image while a normal map's green points up it (NormalTangentTest).
 bool cotangent_frame(vec3 n, vec3 p, vec2 uv, out mat3 frame) {
   vec3 dp1 = dFdx(p);
   vec3 dp2 = dFdy(p);
@@ -183,8 +187,8 @@ bool cotangent_frame(vec3 n, vec3 p, vec2 uv, out mat3 frame) {
   float len2 = max(dot(t, t), dot(b, b));
   frame = mat3(1.0);
   if (len2 < 1e-20) return false;
-  float s = inversesqrt(len2);
-  frame = mat3(t * s, b * s, n);
+  float s = inversesqrt(len2) * (dot(n, cross(dp1, dp2)) < 0.0 ? -1.0 : 1.0);
+  frame = mat3(t * s, -b * s, n);
   return true;
 }
 
@@ -215,20 +219,11 @@ bool vertex_frame(vec3 n, out mat3 frame) {
 vec3 perturb_normal(vec3 n, vec3 p, vec2 uv, float strength, bool tangents) {
   vec3 t_n = texture(normal_map, uv).xyz * 2.0 - 1.0;
   t_n.xy *= strength;
-  mat3 given;
-  if (tangents && vertex_frame(n, given)) return normalize(given * t_n);
-  vec3 dp1 = dFdx(p);
-  vec3 dp2 = dFdy(p);
-  vec2 duv1 = dFdx(uv);
-  vec2 duv2 = dFdy(uv);
-  vec3 dp2perp = cross(dp2, n);
-  vec3 dp1perp = cross(n, dp1);
-  vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
-  vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-  float len2 = max(dot(t, t), dot(b, b));
-  if (len2 < 1e-20) return n;
-  float s = inversesqrt(len2);
-  return normalize(mat3(t * s, b * s, n) * t_n);
+  mat3 frame;
+  if ((tangents && vertex_frame(n, frame)) || cotangent_frame(n, p, uv, frame)) {
+    return normalize(frame * t_n);
+  }
+  return n;
 }
 
 float ggx(float nh, float a) {

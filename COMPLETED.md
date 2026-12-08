@@ -268,6 +268,15 @@ a `--shot` for it.
 - **L toggles two lightings** (12/07): the viewer's lights and the environment (which carries
   the file's lights too). The file's lights alone and the all-unlit step are gone from it —
   neither ever looked good; `--own-lights` keeps the first for a shot.
+- **The per-pixel tangent frame** (12/07), for NormalTangentTest, whose normal-mapped spheres
+  reflected a horizon tilted from the real ones beside them: a model without tangents is
+  normal-mapped through Schüler's cotangent frame, which was wrong twice. It leaves out the
+  determinant the gradients are divided by, whose sign is the surface's facing on screen —
+  positive in GL, negative where screen y runs down, as on Metal and Vulkan — which turned
+  both axes round; and its bitangent is the way v rises, while glTF's v runs down the image
+  and a normal map's green points up it. Together red came out flipped. `cotangent_frame`
+  puts the sign back and turns the bitangent, and `perturb_normal` uses it, so anisotropy and
+  clearcoat normals, built by it too, are right as well.
 - **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
   refused.
 
