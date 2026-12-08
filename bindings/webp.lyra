@@ -1,0 +1,81 @@
+@link("webp", pkg: "libwebp")
+module bindings.webp
+//! WebP decoding, over libwebp's simple decoding API.
+//!
+//! **glTF's `EXT_texture_webp`** names a WebP image for a texture, with a PNG or JPEG fallback
+//! only where the file chooses to give one — SheenWoodLeatherSofa gives none, so it is drawn
+//! from WebP or not at all. This decodes lossy and lossless WebP alike, alpha included.
+//!
+//! **It answers RGBA**, straight alpha (WebP's own), into a `[]u8` **Lyra owns**: libwebp's
+//! `WebPDecodeRGBAInto` fills a buffer it is handed, so there is nothing to release.
+//!
+//! Link with `-lwebp`; on macOS that is `brew install webp`, on Debian `libwebp-dev`.
+//! `pkg: "libwebp"` has lyrac ask pkg-config where it is.
+
+import std.ffi
+
+/// A decoded image: RGBA pixels, four bytes each, row by row from the top.
+pub struct Webp {
+  pixels: []u8,
+  width: i32,
+  height: i32,
+}
+
+/// Decode a WebP, or `None` if it is not one or is damaged. An animated WebP is not read.
+///
+/// # Examples
+///
+/// ```
+/// match decode_webp(bytes) {
+///   Some(img) => println("${img.width}x${img.height}"),
+///   None => println("not a WebP"),
+/// }
+/// ```
+pub let decode_webp = (bytes: []u8) -> Maybe<Webp> => {
+  if bytes.len() == 0 { return None }
+  // The header first: it says how large the buffer must be, and whether this is a WebP.
+  var width: i32 = 0
+  var height: i32 = 0
+  let known = unsafe {
+    webp_get_info(bytes.data(), bytes.len(), &mut width, &mut height)
+  } != 0
+  if !known || width <= 0 || height <= 0 { return None }
+  let size = i64(width) * i64(height) * 4
+  var pixels: []u8 = [0; size]
+  let out = unsafe {
+    webp_decode_rgba_into(bytes.data(), bytes.len(), pixels.data_mut(), size, width * 4)
+  }
+  if out == nullptr {
+    None
+  } else { Some(Webp { pixels: pixels, width: width, height: height }) }
+}
+
+/// Whether bytes begin as a WebP file does: a RIFF container of form `WEBP`.
+pub let is_webp = pure (bytes: []u8) -> bool =>
+  bytes.len() >= 12 &&
+  bytes[0] == 82 &&
+  bytes[1] == 73 &&
+  bytes[2] == 70 &&
+  bytes[3] == 70 &&
+  bytes[8] == 87 && bytes[9] == 69 && bytes[10] == 66 && bytes[11] == 80
+
+// ---------------------------------------------------------------------------------------
+// Foreign declarations
+// ---------------------------------------------------------------------------------------
+
+// `size_t` is 64 bits on every platform lyrac builds for (all LP64).
+@symbol("WebPGetInfo")
+unsafe extern webp_get_info: (
+  data: ^u8,
+  size: i64,
+  width: ^mut i32,
+  height: ^mut i32
+) -> i32
+@symbol("WebPDecodeRGBAInto")
+unsafe extern webp_decode_rgba_into: (
+  data: ^u8,
+  size: i64,
+  out: ^mut u8,
+  out_size: i64,
+  stride: i32
+) -> ^u8

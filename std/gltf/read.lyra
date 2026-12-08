@@ -118,7 +118,7 @@ pub let parse_gltf = pure (
   var textures: []Texture = []
   for t in field(doc, "textures").elements() {
     textures.push(Texture {
-      image: field(t, "source").as_int().unwrap_or(-1),
+      image: texture_source(t),
       sampler: field(t, "sampler").as_int().unwrap_or(-1),
     })
   }
@@ -367,6 +367,7 @@ const SUPPORTED_REQUIRED: []string = [
   "KHR_materials_iridescence",
   "KHR_materials_diffuse_transmission",
   "KHR_materials_volume_scatter",
+  "EXT_texture_webp",
 ]
 
 const GLB_MAGIC: u32 = 1179937895 // "glTF"
@@ -903,6 +904,13 @@ let with_alpha = pure (rgb: []f32) -> []f32 => {
   }
   out
 }
+
+// A texture's image: `EXT_texture_webp`'s where it names one (the file's `source`, if any, is
+// then its fallback for a reader without WebP), else its own `source`, else -1.
+let texture_source = pure (t: JsonValue) -> i64 =>
+  field(field(field(t, "extensions"), "EXT_texture_webp"), "source").as_int().unwrap_or(
+    field(t, "source").as_int().unwrap_or(-1)
+  )
 
 let field = pure (v: JsonValue, key: string) -> JsonValue =>
   v.field(key).unwrap_or(JsonNull)

@@ -611,9 +611,9 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   sockets with TLS) for a game asking an LLM what an NPC says: Vega § RPG world builder, step 6.
 - **[DONE 12/04] glTF and OBJ in `std.gltf`/`std.obj`, drawn by `bindings.gpu3d`** — the
   viewer `examples/gpu3d/viewer.lyra` matches the raylib reference's frames on Metal and Vulkan
-  (COMPLETED.md 12/04); L shows a file's own lights alone, then an HDR environment (image-based
-  lighting, 12/06); C looks through the file's cameras (12/06). Open: KTX2/WebP (`EXT_texture_webp`) images, shadows from a file's
-  lights, a wireframe view, points/lines primitives, a transmissive surface seen through another
+  (COMPLETED.md 12/04); L toggles its own lights and an HDR environment (image-based
+  lighting, 12/06); C looks through the file's cameras (12/06). Open: KTX2 images, shadows from a file's
+  lights, a wireframe view, a transmissive surface seen through another
   (each refracts only the opaque draws), and the environment's occlusion only multiplying its
   light (no specular occlusion).
 - **[DONE 11/30] TinyVG in `std.tinyvg`** — binary and `.tvgt` read into a value and drawn into
@@ -777,8 +777,7 @@ neither way of writing an **optional child** works. `shared` on a plain field is
 - **[IDEA] The glTF viewer on uniforms:** one lighting program with a `flat` uniform, and
   the 43 parameters as `set_shader_floats` before each `draw_model_mesh`, would drop the
   second program and the parameter texture's bit-packing.
-- **[OPEN] glTF viewer gaps:** crossfading node clips; WebP and KTX2/Basis textures;
-  `KHR_materials_variants` and `_dispersion`; framing a model by its morphed rather than its
+- **[OPEN] glTF viewer gaps:** crossfading node clips; KTX2/Basis textures; framing a model by its morphed rather than its
   rest bounds; a material with more than nine distinct extension textures loses the rest.
 
 ## GUI (`ui/`)

@@ -24,6 +24,7 @@ import std.gltf.{
 import std.math.{ Vec3, Mat4, look_at, perspective }
 import std.png.{ read_png }
 import bindings.jpeg.{ decode_jpeg }
+import bindings.webp.{ decode_webp, is_webp }
 
 /// A model's meshes and textures on the GPU, and what could not be put there.
 pub struct Uploaded {
@@ -268,9 +269,9 @@ pub let draw_model = (
     for j in skin {
       for v in j.m { joints.push(v) }
     }
-    // A skinned mesh is placed by its joints alone; glTF ignores its node's transform.
-    let place = if skin.len() > 0 { transform } else { transform * worlds[n] }
-    let normals = place.normal_matrix()
+    // A skinned mesh is placed by its joints alone; glTF ignores its node's transform. Else
+    // once for each of its instances (`EXT_mesh_gpu_instancing`), or once.
+    let places = if skin.len() > 0 { [transform] } else { node.placed(transform * worlds[n]) }
     let prims = model.meshes[node.mesh].primitives
     for k in 0..<prims.len() {
       var id = up.meshes[node.mesh][k]
@@ -287,42 +288,45 @@ pub let draw_model = (
       let material = if p.normals.len() == 0 && list_flag(p.mode) != 0 {
         Material { own | unlit: true }
       } else { own }
-      let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
-      let see_through = match material.alpha_mode {
-        Blend => true,
-        _ => false,
+      for place in places {
+        let normals = place.normal_matrix()
+        let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
+        let see_through = match material.alpha_mode {
+          Blend => true,
+          _ => false,
+        }
+        let refracts = !see_through && material.transmission > 0.0
+        var flags = 0
+        if see_through { flags = flags | BLEND }
+        if refracts { flags = flags | TRANSMIT }
+        if material.double_sided { flags = flags | DOUBLE_SIDED }
+        if skinned { flags = flags | SKINNED }
+        flags = flags | list_flag(p.mode)
+        if place.determinant() < 0.0 { flags = flags | MIRRORED }
+        let (units, bound) = extension_units(material, up.textures)
+        var floats: []f32 = []
+        for v in place.m { floats.push(v) }
+        for v in normals.m { floats.push(v) }
+        for v in material_floats(material, p.normals.len() == 0, units, scale, exposed) {
+          floats.push(v)
+        }
+        var ints = [id,
+          texture_of(material.base_color_texture, up.textures),
+          texture_of(material.metallic_roughness_texture, up.textures),
+          texture_of(material.normal_texture, up.textures),
+          texture_of(material.occlusion_texture, up.textures),
+          texture_of(material.emissive_texture, up.textures),
+          flags,
+          if skinned { first } else { 0 }]
+        for t in bound { ints.push(t) }
+        let middle = place.point(p.min.lerp(p.max, 0.5))
+        let d = Draw { floats: floats, ints: ints, distance: (middle - eye).length() }
+        if see_through {
+          through.push(d)
+        } else if refracts {
+          refracting.push(d)
+        } else { opaque.push(d) }
       }
-      let refracts = !see_through && material.transmission > 0.0
-      var flags = 0
-      if see_through { flags = flags | BLEND }
-      if refracts { flags = flags | TRANSMIT }
-      if material.double_sided { flags = flags | DOUBLE_SIDED }
-      if skinned { flags = flags | SKINNED }
-      flags = flags | list_flag(p.mode)
-      if place.determinant() < 0.0 { flags = flags | MIRRORED }
-      let (units, bound) = extension_units(material, up.textures)
-      var floats: []f32 = []
-      for v in place.m { floats.push(v) }
-      for v in normals.m { floats.push(v) }
-      for v in material_floats(material, p.normals.len() == 0, units, scale, exposed) {
-        floats.push(v)
-      }
-      var ints = [id,
-        texture_of(material.base_color_texture, up.textures),
-        texture_of(material.metallic_roughness_texture, up.textures),
-        texture_of(material.normal_texture, up.textures),
-        texture_of(material.occlusion_texture, up.textures),
-        texture_of(material.emissive_texture, up.textures),
-        flags,
-        if skinned { first } else { 0 }]
-      for t in bound { ints.push(t) }
-      let middle = place.point(p.min.lerp(p.max, 0.5))
-      let d = Draw { floats: floats, ints: ints, distance: (middle - eye).length() }
-      if see_through {
-        through.push(d)
-      } else if refracts {
-        refracting.push(d)
-      } else { opaque.push(d) }
     }
   }
   var draws: []f32 = []
@@ -618,7 +622,7 @@ pub let model_environment = (g: Gpu3d, model: Model) -> Result<void, string> => 
         None => return Err("face \"${im.name}\" does not decode"),
       }
       if w != side || h != side { return Err("face \"${im.name}\" is ${w}x${h}, not ${side}x${side}") }
-      let rgbd = im.mime != "image/jpeg" && has_alpha(im.bytes)
+      let rgbd = im.mime != "image/jpeg" && !is_webp(im.bytes) && has_alpha(im.bytes)
       for p in 0..<(w * h) {
         let d = if rgbd { f32(rgba[p * 4 + 3]) / 255.0 } else { 1.0 }
         for c in 0..<3 {
@@ -658,6 +662,12 @@ let decode_image = (mime: string, bytes: []u8) -> Maybe<(i64, i64, []u8)> => {
   }
   if jpeg {
     return match decode_jpeg(bytes) {
+      Some(img) => Some((i64(img.width), i64(img.height), img.pixels)),
+      None => None,
+    }
+  }
+  if mime == "image/webp" || is_webp(bytes) {
+    return match decode_webp(bytes) {
       Some(img) => Some((i64(img.width), i64(img.height), img.pixels)),
       None => None,
     }

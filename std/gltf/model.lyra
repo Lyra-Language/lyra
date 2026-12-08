@@ -424,7 +424,8 @@ impl Material {
 
 /// An image and how it is sampled.
 pub struct Texture {
-  /// Into [Model.images], -1 for none (an image only an extension names, such as WebP).
+  /// Into [Model.images], -1 for none: `EXT_texture_webp`'s image where the texture names one,
+  /// else its own `source`.
   image: i64,
   /// Into [Model.samplers], -1 for the default (linear, repeating).
   sampler: i64,

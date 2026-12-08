@@ -295,8 +295,13 @@ a `--shot` for it.
   volume's attenuation (as the Khronos renderer attenuates diffuse transmission). Not read:
   the colour's texture and the anisotropy, which nothing here would use — the Khronos
   renderer's split of the lobe by anisotropy and its screen-space Burley pass are left.
-- **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
-  refused.
+- **WebP images** (12/08), for SheenWoodLeatherSofa, refused as needing `EXT_texture_webp`:
+  its textures are WebP with no fallback. `bindings.webp` decodes them over libwebp's simple
+  API (`WebPGetInfo`, then `WebPDecodeRGBAInto` filling a Lyra array, as `bindings.jpeg` does);
+  the reader takes a texture's image from the extension where it names one, its own `source`
+  being only a fallback then. A test decodes a 16x8 lossless fixture written as its 46 bytes,
+  alpha exact. Linux needs `libwebp-dev` (LINUX.md).
+- **Not read yet**: KTX2 images, left out with a note the viewer prints. None is refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
 

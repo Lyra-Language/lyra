@@ -753,7 +753,7 @@ position, normal, two uv sets, colour, joints, weights, tangent) and textures on
 a frame it is handed: a camera (`CAMERA_FLOATS`), draws of `DRAW_FLOATS` (model and normal
 matrices, the material) and `DRAW_INTS` (mesh, five textures, flags, first joint), and every
 skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upload` decodes a
-model's images (PNG by `std.png`, JPEG by `bindings.jpeg`) and interleaves its primitives;
+model's images (PNG by `std.png`, JPEG by `bindings.jpeg`, WebP by `bindings.webp`) and interleaves its primitives;
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
 ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows
 (`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them) — in
@@ -969,6 +969,13 @@ install jpeg-turbo`, Debian `libturbojpeg0-dev`), found through `pkg: "libturboj
 calls TurboJPEG's version 2 API** (`tjInitDecompress`, `tjDecompressHeader3`,
 `tjDecompress2`), which libjpeg-turbo 3 keeps: Debian's and Ubuntu's packages are still 2.1,
 without the `tj3` functions.
+
+## `bindings/webp.lyra`
+
+libwebp's simple decoding API, for glTF's `EXT_texture_webp`. `decode_webp(bytes) ->
+Maybe<Webp>` answers RGBA pixels (straight alpha) in a Lyra-owned array, lossy and lossless
+alike — not an animated WebP; `is_webp(bytes)` tests for the RIFF `WEBP` header. Link
+`-lwebp` (`brew install webp`, Debian `libwebp-dev`), found through `pkg: "libwebp"`.
 
 ## `bindings/harfbuzz.lyra` and `bindings/freetype.lyra`
 
