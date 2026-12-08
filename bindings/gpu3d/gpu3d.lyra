@@ -41,7 +41,7 @@ pub const VERTEX_FLOATS: i64 = 26
 pub const DRAW_FLOATS: i64 = 228
 
 /// Integers a draw: its mesh, its five textures (-1 for the slot's neutral default), its
-/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED]), skinned its first joint in the frame's, and
+/// flags ([BLEND] | [DOUBLE_SIDED] | [SKINNED] | [TRANSMIT] | [LINE_LIST] | [POINT_LIST]), skinned its first joint in the frame's, and
 /// the textures bound to its [UNITS] extension units (-1 for none).
 pub const DRAW_INTS: i64 = 17
 
@@ -58,6 +58,11 @@ pub const SKINNED: i64 = 8
 /// A draw refracting what is drawn before it (`KHR_materials_transmission`): drawn opaque
 /// after every opaque draw and before every blended one, over a copy of the frame so far.
 pub const TRANSMIT: i64 = 16
+/// A draw's mesh is a list of line segments, or of points, not of triangles: drawn a pixel
+/// wide (and a point as `frame`'s point size), lit as a triangle's would be where it has
+/// normals.
+pub const LINE_LIST: i64 = 32
+pub const POINT_LIST: i64 = 64
 
 /// A material's flags, in its last float: each face shaded flat (a mesh with no normals), and
 /// the base colour shown unlit.

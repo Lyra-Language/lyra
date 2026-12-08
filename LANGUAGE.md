@@ -534,7 +534,9 @@ strength factors, and a node's properties; a pointer to anything else is a chann
 refused by name. **`KHR_lights_punctual`'s lights are read** into `model.lights` (each `Light`
 a `Directional`, `Point` or `Spot` kind, its colour, intensity, range and cone, the
 extension's defaults filled in) and carried by nodes (`node.light`); `placed_lights(pose, worlds)`
-gives each drawn one (a node `KHR_node_visibility` hides carries none) where its node puts it, shining down the node's −Z. **Morph targets are
+gives each drawn one (a node `KHR_node_visibility` hides carries none) where its node puts it, shining down the node's −Z. **A primitive keeps its file's `mode`** (`POINTS`
+through `TRIANGLE_FAN`); `primitive.listed()` spells a strip, loop or fan out as the list it
+draws — `LINES` or `TRIANGLES`, each triangle wound as OpenGL winds it. **Morph targets are
 read** as a primitive's `targets` (position and normal offsets) with a mesh's or node's default
 `weights`; a `Pose` holds each node's weights (`pose.weights`, a clip's weights channels moving
 them), and `morphed(primitive, weights)` gives the primitive with its targets blended in.

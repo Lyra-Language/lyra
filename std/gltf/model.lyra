@@ -113,6 +113,46 @@ impl Primitive {
     if variant >= 0 && variant < self.variant_materials.len() {
       self.variant_materials[variant]
     } else { self.material }
+
+  /// It as a list — [POINTS], [LINES] or [TRIANGLES] — its indices spelled out: a line strip
+  /// or loop as its segments (a loop's last back to its first), a triangle strip or fan as its
+  /// triangles, each wound as OpenGL winds it (a strip's every other one turned round, so all
+  /// face the same way). A list, or a mode glTF does not name, is itself.
+  pub let listed = pure (self) -> Primitive => {
+    let i = self.indices
+    var out: []u32 = []
+    let mode = if self.mode == LINE_LOOP || self.mode == LINE_STRIP {
+      for k in 0..<i.len() - 1 {
+        out.push(i[k])
+        out.push(i[k + 1])
+      }
+      if self.mode == LINE_LOOP && i.len() > 2 {
+        out.push(i[i.len() - 1])
+        out.push(i[0])
+      }
+      LINES
+    } else if self.mode == TRIANGLE_STRIP {
+      for k in 0..<i.len() - 2 {
+        if k % 2 == 0 {
+          out.push(i[k])
+          out.push(i[k + 1])
+        } else {
+          out.push(i[k + 1])
+          out.push(i[k])
+        }
+        out.push(i[k + 2])
+      }
+      TRIANGLES
+    } else if self.mode == TRIANGLE_FAN {
+      for k in 1..<i.len() - 1 {
+        out.push(i[0])
+        out.push(i[k])
+        out.push(i[k + 1])
+      }
+      TRIANGLES
+    } else { return self }
+    Primitive { self | mode: mode, indices: out }
+  }
 }
 
 /// One morph target: offsets added to a primitive's positions and normals, three floats a
@@ -122,10 +162,15 @@ pub struct MorphTarget {
   normals: []f32,
 }
 
-/// glTF's primitive modes.
+/// glTF's primitive modes. A renderer drawing lists alone takes the others through
+/// [Primitive.listed].
 pub const POINTS: i64 = 0
 pub const LINES: i64 = 1
+pub const LINE_LOOP: i64 = 2
+pub const LINE_STRIP: i64 = 3
 pub const TRIANGLES: i64 = 4
+pub const TRIANGLE_STRIP: i64 = 5
+pub const TRIANGLE_FAN: i64 = 6
 
 /// How a material's alpha is used.
 pub data AlphaMode = Opaque | Mask | Blend

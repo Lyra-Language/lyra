@@ -756,7 +756,10 @@ skinned draw's joints in one storage buffer. `model.lyra` is the Lyra half: `upl
 model's images (PNG by `std.png`, JPEG by `bindings.jpeg`) and interleaves its primitives;
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
 ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows
-(`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them), each
+(`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them) — in
+any of glTF's modes, a strip, loop or fan listed (`Primitive.listed`) and lines and points
+drawn by pipelines of their own (`LINE_LIST`, `POINT_LIST`; a line a pixel wide, a point 3 on
+Metal and 1 on Vulkan) — each
 primitive in its material for the pose's variant (`material_in(pose.variant)`,
 `KHR_materials_variants`).
 

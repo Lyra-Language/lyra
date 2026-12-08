@@ -49,7 +49,7 @@ module main
 //! and at the middle of each clip, and checks that the framing centres it at size [FIT] and
 //! that the frame drawn is not empty.
 
-import std.gltf.{ Model, Pose, read_gltf, TRIANGLES }
+import std.gltf.{ Model, Pose, read_gltf }
 import std.obj.{ read_obj }
 import std.math.{ Vec3, Quat, Mat4, translation, scaling }
 import std.path
@@ -63,6 +63,7 @@ import bindings.gpu3d.{
   destroy,
   driver,
   upload,
+  drawable,
   release,
   camera,
   file_camera,
@@ -1139,7 +1140,8 @@ let all_uploaded = pure (o: ref Opened) -> bool => {
   for m in 0..<o.model.meshes.len() {
     let prims = o.model.meshes[m].primitives
     for k in 0..<prims.len() {
-      if prims[k].mode == TRIANGLES && prims[k].indices.len() > 0 && o.up.meshes[m][k] < 0 { ok = false }
+      let listed = prims[k].listed()
+      if drawable(listed.mode) && listed.indices.len() > 0 && o.up.meshes[m][k] < 0 { ok = false }
     }
   }
   ok

@@ -697,6 +697,78 @@ func makeGLB(doc, bin []byte) []byte {
 	return b.Bytes()
 }
 
+// Primitive.listed spells each of glTF's seven modes out as a list, on MeshPrimitiveModes'
+// indices (a hexagon round vertex 0): line strips and loops as segments, a loop's last back to
+// its first; triangle strips and fans as triangles, a strip's every other one turned round so
+// all are wound alike; the lists as they are.
+func TestRun_GltfListsEveryPrimitiveMode(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	src := filepath.Join(t.TempDir(), "main.lyra")
+	program := `module main
+
+import std.gltf.{ Primitive }
+import std.math.{ Vec3 }
+
+let main = () -> u8 => {
+  let modes: [][]u32 = [
+    [0, 1, 2, 3, 4, 5, 6],
+    [0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6],
+    [0, 1, 2, 3, 4, 5, 6],
+    [0, 1, 2, 3, 4, 5, 6],
+    [0, 1, 2, 0, 2, 3],
+    [2, 3, 1, 4, 6, 5],
+    [0, 1, 2, 3, 4, 5, 6, 1],
+    [0, 1],
+  ]
+  for mode in 0..<modes.len() {
+    let p = Primitive {
+      mode: mode,
+      positions: [],
+      normals: [],
+      tangents: [],
+      uv0: [],
+      uv1: [],
+      colors: [],
+      joints: [],
+      weights: [],
+      indices: modes[mode],
+      material: -1,
+      min: Vec3.zero(),
+      max: Vec3.zero(),
+    }
+    let l = p.listed()
+    var out: []string = []
+    for i in l.indices { out.push("${i}") }
+    println("${mode} as ${l.mode}: ${out.join(" ")}")
+  }
+  0
+}
+`
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := captureRun(t, "run", src)
+	if code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", code, stderr)
+	}
+	want := strings.Join([]string{
+		"0 as 0: 0 1 2 3 4 5 6",
+		"1 as 1: 0 1 0 2 0 3 0 4 0 5 0 6",
+		"2 as 1: 0 1 1 2 2 3 3 4 4 5 5 6 6 0",
+		"3 as 1: 0 1 1 2 2 3 3 4 4 5 5 6",
+		"4 as 4: 0 1 2 0 2 3",
+		"5 as 4: 2 3 1 1 3 4 1 4 6 6 4 5",
+		"6 as 4: 0 1 2 0 2 3 0 3 4 0 4 5 0 5 6 0 6 1",
+		// A mode glTF does not name is left as it is.
+		"7 as 7: 0 1",
+	}, "\n")
+	if got := strings.TrimSpace(stdout); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // examples/gpu3d/viewer.lyra checks gltfFixture's model — its rest pose and the middle of its
 // clip drawn, framed at the size it is meant to be — and draws it into a PNG at the reference
 // view: the reference's background at the corners, the model in the middle; and lit by an

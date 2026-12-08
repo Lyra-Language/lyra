@@ -15,6 +15,8 @@ import std.gltf.{
   Opaque,
   Mask,
   Blend,
+  POINTS,
+  LINES,
   TRIANGLES,
   TRANSMISSION_SLOT,
   EXTENSION_SLOTS
@@ -80,12 +82,13 @@ pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
   for m in model.meshes {
     var ids: []i64 = []
     for p in m.primitives {
-      if p.mode != TRIANGLES {
-        notes.push("a primitive of mode ${p.mode} in \"${m.name}\" not drawn (triangles only)")
+      let listed = p.listed()
+      if !drawable(listed.mode) {
+        notes.push("a primitive of mode ${p.mode} in \"${m.name}\" not drawn (glTF has no such mode)")
         ids.push(-1)
         continue
       }
-      ids.push(mesh(g, interleaved(p), p.indices).unwrap_or(-1))
+      ids.push(mesh(g, interleaved(p), listed.indices).unwrap_or(-1))
     }
     meshes.push(ids)
   }
@@ -103,7 +106,7 @@ pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
           let p = prims[k]
           let drawn = meshes[node.mesh][k] >= 0
           ids.push(if drawn && p.targets.len() > 0 {
-            mesh(g, interleaved(p), p.indices).unwrap_or(-1)
+            mesh(g, interleaved(p), p.listed().indices).unwrap_or(-1)
           } else { -1 })
         }
       }
@@ -117,6 +120,18 @@ pub let upload = (g: Gpu3d, model: Model) -> Uploaded => {
     notes: notes
   }
 }
+
+/// Whether a primitive listed ([Primitive.listed]) as `mode` is one [frame] draws: points, lines
+/// or triangles.
+pub let drawable = pure noalloc (mode: i64) -> bool =>
+  mode == POINTS || mode == LINES || mode == TRIANGLES
+
+/// The draw flag for a primitive of `mode`: [LINE_LIST] for any of glTF's line modes,
+/// [POINT_LIST] for points, none for triangles.
+let list_flag = pure noalloc (mode: i64) -> i64 =>
+  if mode == POINTS {
+    POINT_LIST
+  } else if mode >= LINES && mode < TRIANGLES { LINE_LIST } else { 0 }
 
 /// Everything [upload] put on the GPU, let go.
 pub let release = (g: Gpu3d, up: Uploaded) -> void => {
@@ -263,7 +278,11 @@ pub let draw_model = (
         let weights = if n < pose.weights.len() { pose.weights[n] } else { [] }
         update_mesh(g, id, interleaved(morphed(p, weights)))
       }
-      let material = pose.material_at(p.material_in(pose.variant))
+      let own = pose.material_at(p.material_in(pose.variant))
+      // Lines and points with no normals have no face to shade flat by: shown unlit.
+      let material = if p.normals.len() == 0 && list_flag(p.mode) != 0 {
+        Material { own | unlit: true }
+      } else { own }
       let skinned = skin.len() > 0 && p.joints.len() > 0 && p.weights.len() > 0
       let see_through = match material.alpha_mode {
         Blend => true,
@@ -275,6 +294,7 @@ pub let draw_model = (
       if refracts { flags = flags | TRANSMIT }
       if material.double_sided { flags = flags | DOUBLE_SIDED }
       if skinned { flags = flags | SKINNED }
+      flags = flags | list_flag(p.mode)
       let (units, bound) = extension_units(material, up.textures)
       var floats: []f32 = []
       for v in place.m { floats.push(v) }

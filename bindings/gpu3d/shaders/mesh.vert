@@ -15,7 +15,8 @@ layout(location = 7) in vec4 a_tangent;
 
 layout(std430, set = 0, binding = 0) readonly buffer Joints { mat4 joints[]; };
 layout(std140, set = 1, binding = 0) uniform Camera { mat4 view; mat4 projection; } cam;
-// `skin.x` is the draw's first joint in the buffer, `skin.y` 1 where it is skinned.
+// `skin.x` is the draw's first joint in the buffer, `skin.y` 1 where it is skinned, `skin.z` how
+// many pixels across a point is drawn (read only where the draw is of points).
 layout(std140, set = 1, binding = 1) uniform Draw { mat4 model; mat4 normal_matrix; vec4 skin; } d;
 
 layout(location = 0) out vec3 v_position;
@@ -45,4 +46,5 @@ void main() {
   v_color = a_color;
   v_tangent = vec4(mat3(d.model) * t, a_tangent.w * sign(determinant(mat3(d.model))));
   gl_Position = cam.projection * cam.view * world;
+  gl_PointSize = d.skin.z;
 }

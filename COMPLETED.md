@@ -247,8 +247,15 @@ a `--shot` for it.
   the GPU already. The viewer's V steps through them and back to the file's own;
   `--variant` picks one for a shot. A primitive's mappings stop at the last variant they name,
   so a variant past them shows its own material, as one between them that none names does.
-- **Not read yet**: KTX2 and WebP images, points and lines are left
-  out with a note the viewer prints. None is refused.
+- **Every primitive mode drawn** (12/07), for "MeshPrimitiveModes just shows one hexagon":
+  `Primitive.listed()` spells a line strip or loop out as segments and a triangle strip or fan
+  as triangles (a strip's every other one turned round, so all wind alike), and `gpu3d` keeps
+  a pipeline for each of triangle, line and point lists (`LINE_LIST`, `POINT_LIST`). Lines are
+  a pixel wide — SDL_GPU sets no line width. Points are 3 pixels on Metal but 1 on Vulkan,
+  which draws larger ones only where the device's `largePoints` is enabled, and SDL does not
+  say. Lines and points with no normals are drawn unlit: there is no face to shade flat by.
+- **Not read yet**: KTX2 and WebP images, left out with a note the viewer prints. None is
+  refused.
 
 ### 12/04/26 — `ui.gpu`'s shaders: one GLSL source, compiled ahead to SPIR-V and MSL
 
