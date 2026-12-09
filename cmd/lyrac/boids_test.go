@@ -12,10 +12,12 @@ import (
 // hold them, the two do the same arithmetic in the same order and end in the same place. The
 // hunters' catches and the flock's centroid after the same steps are the run's fingerprint:
 // the two examples agree on it, and each agrees with itself run again. The hunters must have
-// caught something, or the chase and the flight from it went untested. The simulation touches no GPU and no window, so this runs
-// anywhere; the drawing is what `--check` and the gpu3d instance tests are for.
+// caught something, or the chase and the flight from it went untested. `--bench` opens no
+// window, but both programs link bindings.gpu3d for their drawing, so this is skipped where
+// SDL3 is missing, as on CI's lyrac job.
 func TestRun_BoidsTwinAgreesWithPlainArrays(t *testing.T) {
 	t.Parallel()
+	skipWithoutSDL3(t)
 	root := repoRoot(t)
 	setenv(t, "LYRA_STD", root)
 	first := benchFingerprint(t, root, "boids.lyra")
