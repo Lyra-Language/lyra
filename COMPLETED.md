@@ -9,6 +9,34 @@ Newest first.
 
 ## Dated log
 
+### 12/08/26 — std.ecs catches the mistakes a world makes
+
+A review of `std.ecs` found three ways to misuse it that went unnoticed. All three are now
+caught.
+
+**A forgotten removal orphaned a value.** If the world despawned an entity without removing it
+from a store, the slot's next entity overwrote `places[slot]` when it was inserted. The old
+value stayed in `values`/`owners`, where nothing could remove it, and every walk still met it.
+`insert` now removes whatever value its slot already holds. A newer generation wins; a stale
+entity inserted over a newer one's value traps. The store cannot know an entity was despawned,
+so until then the stale entity still finds its own value. `prune(entities)` drops every such
+value in one pass, walking downwards so the value moved into each hole has already been
+checked. The model check now forgets the third store on half its despawns. At first the model
+never reused a slot before a prune, so a mutant without the removal still passed; a third of
+its operations now pick the entity spawned last. That makes 11 evictions in 5,000 steps, and
+the mutant fails ("third len 10 not 9").
+
+**A removal during a join skipped a value silently**, then read past the end. Each store now
+counts its removals, and every join step compares the sum with its value at the start. The
+first try kept the count as an `i64` field and never fired: the join walks a copy of the
+store, which shares the store's arrays (so a truncation shows) but has its own copy of the
+number. The count lives in a `shared Removals` box instead. Boids at 10,000 birds: 9.1 ms a
+step, the same as before.
+
+**Despawning inside a walk** now has a queue. `despawn_later` marks an entity and
+`despawn_marked` despawns the marked ones after the walk, answering each once. The entity stays
+alive until then, so its slot is not handed out in the middle of the walk.
+
 ### 12/08/26 — A flock of boids, the same in stores and in arrays
 
 `examples/boids` gives `std.ecs` something to move: 250 boids, each a place and a velocity in

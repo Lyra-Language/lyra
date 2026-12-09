@@ -40,10 +40,60 @@ reused 1 gen 1 stale false found false new false
 names cee ay len 2
 removed last true len 1 names cee
 far false 5
+left behind true found false grew 0 holds 6
+pruned 1 found false
+marked 2 alive false false
 model ok
 `)
 	if got := strings.TrimSpace(stdout); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A join traps when a store it walks is removed from, rather than skip the value moved into
+// the hole; and insert traps when given a stale entity where its slot's later one has a value.
+func TestRun_EcsTrapsWhatItCannotDo(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	setenv(t, "LYRA_STD", root)
+	cases := []struct{ name, body, want string }{
+		{"removed while joined", `
+  for (e, _, _, _) in w.a.join3(w.b, w.a) {
+    if e.index == 1 { w.b.remove(e) }
+  }`, "a store was removed from while a join walked it"},
+		{"stale insert", `
+  let first = w.entities.spawn()
+  w.entities.despawn(first)
+  let again = w.entities.spawn()
+  w.a.insert(again, 1)
+  w.a.insert(first, 2)`, "Store.insert given a stale entity"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			src := filepath.Join(t.TempDir(), "main.lyra")
+			program := `import std.ecs.{ Entities, Store }
+
+struct World { entities: Entities, a: Store<i64>, b: Store<i64> }
+
+let main = () -> void => {
+  var w = World { entities: Entities.new(), a: Store.new(), b: Store.new() }
+  for i in 0..<4 {
+    let e = w.entities.spawn()
+    w.a.insert(e, i)
+    w.b.insert(e, i)
+  }` + c.body + `
+  println("not trapped")
+}
+`
+			if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, code := captureRun(t, "run", src)
+			if code == 0 || strings.Contains(stdout, "not trapped") || !strings.Contains(stderr, c.want) {
+				t.Errorf("exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+			}
+		})
 	}
 }
 
@@ -111,6 +161,30 @@ let main = () -> void => {
   let far = Entity { index: 1000, generation: 0 }
   println("far ${w.places.has(far) || w.places.has(NO_ENTITY)} ${w.places.entity_at(99).index + w.entities.len() + 3}")
 
+  // a value left behind by an entity despawned and never removed goes when the slot's next
+  // entity is given a value, and prune takes out what the world never removed
+  let early = w.entities.spawn()
+  w.speeds.insert(early, 5.0)
+  w.entities.despawn(early)
+  let late = w.entities.spawn()
+  let before = w.speeds.len()
+  w.speeds.insert(late, 6.0)
+  println("left behind ${late.index == early.index} found ${w.speeds.has(early)} grew ${w.speeds.len() - before} holds ${w.speeds.get(late).unwrap_or(0.0)}")
+  w.entities.despawn(late)
+  println("pruned ${w.speeds.prune(w.entities)} found ${w.speeds.has(late)}")
+
+  // despawning marked inside a join, each once however often marked, removed after it
+  for (e, _, _) in w.places.join(w.speeds) {
+    w.entities.despawn_later(e)
+    w.entities.despawn_later(e)
+  }
+  let gone = w.entities.despawn_marked()
+  for e in gone {
+    w.places.remove(e)
+    w.speeds.remove(e)
+  }
+  println("marked ${gone.len()} alive ${w.entities.is_alive(a)} ${w.entities.is_alive(c)}")
+
   println(model_check())
 }
 
@@ -127,7 +201,9 @@ let sorted_indices = pure (seen: []i64) -> string => {
 // over three stores. An insert often goes into all three at once, so they line up — each
 // entity's values at one place — until a removal parts them: join and join3 are checked
 // against the model after every step, through stores lined up, parted and in between, so
-// both a guessed place and a looked-up one answer.
+// both a guessed place and a looked-up one answer. Half the despawns forget the third store,
+// leaving a value there until the slot's next entity is given one there or the store is
+// pruned.
 let model_check = pure () -> string => {
   var rng = Rng.seeded(7)
   var es = Entities.new()
@@ -140,6 +216,7 @@ let model_check = pure () -> string => {
   var has: []bool = []
   var has2: []bool = []
   var has3: []bool = []
+  var left3: []bool = []
   for step in 0..<5000 {
     let op = rng.below(12)
     if op < 3 || spawned.len() == 0 {
@@ -149,8 +226,10 @@ let model_check = pure () -> string => {
       has.push(false)
       has2.push(false)
       has3.push(false)
+      left3.push(false)
     } else {
-      let k = rng.below(spawned.len())
+      // the entity spawned last a third of the time: often a slot given out again
+      let k = if rng.below(3) == 0 { spawned.len() - 1 } else { rng.below(spawned.len()) }
       let e = spawned[k]
       if op < 5 {
         let was = alive[k]
@@ -158,7 +237,7 @@ let model_check = pure () -> string => {
         if was {
           store.remove(e)
           second.remove(e)
-          third.remove(e)
+          if op == 4 { left3[k] = has3[k] } else { third.remove(e) }
         }
         alive[k] = false
         has[k] = false
@@ -174,6 +253,9 @@ let model_check = pure () -> string => {
             third.insert(e, step)
             has2[k] = true
             has3[k] = true
+            for j in 0..<spawned.len() {
+              if spawned[j].index == e.index && j != k { left3[j] = false }
+            }
           }
         }
       } else if op < 10 {
@@ -183,11 +265,21 @@ let model_check = pure () -> string => {
         if second.remove(e) != has2[k] { return "step ${step}: second remove said otherwise" }
         has2[k] = false
       } else {
-        if third.remove(e) != has3[k] { return "step ${step}: third remove said otherwise" }
+        if third.remove(e) != (has3[k] || left3[k]) { return "step ${step}: third remove said otherwise" }
         has3[k] = false
+        left3[k] = false
       }
     }
+    if step % 97 == 96 {
+      var leftover = 0
+      for j in 0..<spawned.len() {
+        if left3[j] { leftover += 1 }
+        left3[j] = false
+      }
+      if third.prune(es) != leftover { return "step ${step}: prune took the wrong count" }
+    }
     var held = 0
+    var held3 = 0
     var both = 0
     var all = 0
     for k in 0..<spawned.len() {
@@ -197,10 +289,12 @@ let model_check = pure () -> string => {
         return "step ${step}: entity ${k} value wrong"
       }
       if has[k] { held += 1 }
+      if has3[k] || left3[k] { held3 += 1 }
       if has[k] && has2[k] { both += 1 }
       if has[k] && has2[k] && has3[k] { all += 1 }
     }
     if store.len() != held { return "step ${step}: len ${store.len()} not ${held}" }
+    if third.len() != held3 { return "step ${step}: third len ${third.len()} not ${held3}" }
     for (e, p) in store.each() {
       if store.place_of(e) != p { return "step ${step}: place of ${e.index} wrong" }
     }

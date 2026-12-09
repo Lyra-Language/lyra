@@ -619,8 +619,12 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   Also on Vulkan (12/08, the Ubuntu VM's llvmpipe): the test, the viewer and 10,000 boids.
 - **[OPEN] `EXT_mesh_gpu_instancing` as one instanced draw** — `draw_model` still sends a draw per
   instance (`node.placed`); a mirrored instance would need a draw of its own (winding is per draw).
+- **[DONE 12/08] ECS mistakes caught** — `insert` removes a value a despawned entity left in
+  its slot, `prune` drops every dead entity's, joins trap on a removal under them, and
+  `despawn_later`/`despawn_marked` defer despawns past a walk; COMPLETED.md.
 - **[OPEN] ECS pain points, for language features later** — despawning must remove from every
-  store by hand (code over a struct's fields); a join per arity (`join`, `join3`).
+  store by hand (code over a struct's fields, or `prune` on each); a join per arity (`join`,
+  `join3`); no `without(store)` filter yet.
 - **[OPEN] ECS joins without any check** — a join still compares each owner, a quarter of the
   boids' cost over arrays; a group keeping stores in step (EnTT's) would join by index alone.
 - **[DONE 12/08] `[]T` has `pop` and `truncate`** — the buffer kept, as `clear` keeps it; pop's

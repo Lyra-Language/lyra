@@ -34,10 +34,25 @@ module std.ecs
 //! **The game declares its world**: a struct with a store a kind of component, and its
 //! systems are functions taking the stores they use — so the effect checker sees what each
 //! reads and writes. Despawning an entity is the world's to do: [Entities.despawn], and
-//! [Store.remove] from each store it may be in.
+//! [Store.remove] from each store it may be in — or [Store.prune] each store, which takes
+//! out the values of every entity no longer in play. A value left behind stays, walked by
+//! joins under its stale entity, until [Store.insert] gives its slot's next entity a value
+//! there, which removes it first.
 //!
 //! **Do not remove from a store while joining it**: removing moves its last value, which the
-//! walk may already have passed. Collect what to despawn, then despawn after the walk.
+//! walk may already have passed. A join traps if either store is removed from while it walks.
+//! Mark what to despawn instead ([Entities.despawn_later]) and despawn it after the walk
+//! ([Entities.despawn_marked]):
+//!
+//! ```
+//! for (e, _, h) in w.places.join(w.healths) {
+//!   if w.healths.values[h] <= 0 { w.entities.despawn_later(e) }
+//! }
+//! for e in w.entities.despawn_marked() {
+//!   w.places.remove(e)
+//!   w.healths.remove(e)
+//! }
+//! ```
 
 /// A thing in a game: its slot in [Entities], and that slot's generation when it was given
 /// out. Two entities are the same thing only if both are equal.
@@ -47,6 +62,9 @@ pub struct Entity {
   /// How many times the slot had been given back before this entity had it.
   generation: i64,
 }
+
+/// What a join's panic says.
+const REMOVED_WHILE_JOINED = "std.ecs: a store was removed from while a join walked it; mark what to despawn with Entities.despawn_later and remove it after the walk"
 
 /// No entity: what [Store.entity_at] would answer past the end, and a field's value before it
 /// names one. [Entities] never gives it out.
@@ -60,11 +78,18 @@ pub struct Entities {
   living: []bool,
   /// Slots given back, the last given back first out.
   free: []i64,
+  /// Entities marked by [Entities.despawn_later], not yet despawned.
+  marked: []Entity,
 }
 
 impl Entities {
   /// No entities.
-  pub let new = pure () -> Entities => Entities { generations: [], living: [], free: [] }
+  pub let new = pure () -> Entities => Entities {
+    generations: [],
+    living: [],
+    free: [],
+    marked: [],
+  }
 
   /// A new entity: a slot given back, if there is one, else a new slot.
   pub let spawn = det (self: mut) -> Entity => {
@@ -88,6 +113,23 @@ impl Entities {
     true
   }
 
+  /// Marks `e` to be despawned by [Entities.despawn_marked]: what a system walking a join
+  /// calls, since removing `e` from the stores joined would trap. `e` stays in play until
+  /// then, its slot not given out again.
+  pub let despawn_later = det (self: mut, e: Entity) -> void => self.marked.push(e)
+
+  /// Despawns every entity [Entities.despawn_later] marked, answering those it took out of
+  /// play, each once — one already despawned, or marked twice, is left out the second time.
+  /// Their components are the world's to remove, as after [Entities.despawn].
+  pub let despawn_marked = det (self: mut) -> []Entity => {
+    var gone: []Entity = []
+    for e in self.marked {
+      if self.despawn(e) { gone.push(e) }
+    }
+    self.marked.truncate(0)
+    gone
+  }
+
   /// Whether `e` is in play: spawned, and not despawned since.
   pub let is_alive = pure noalloc (self, e: Entity) -> bool =>
     e.index >= 0 &&
@@ -108,13 +150,32 @@ pub struct Store<c> {
   owners: []Entity,
   /// For each slot, where its value is in `values`, or -1 for none.
   places: []i64,
+  /// How many values have been removed: a join reads it at every step, and traps when it
+  /// changed under the walk. Shared, since a join walks a copy of the store — its arrays
+  /// the store's own, but a number in it the number when the walk began.
+  removals: shared Removals,
+}
+
+/// A store's count of its removals ([Store.removals]).
+pub struct Removals {
+  count: i64,
 }
 
 impl Store<c> {
   /// An empty store.
-  pub let new = pure () -> Store<c> => Store { values: [], owners: [], places: [] }
+  pub let new = pure () -> Store<c> => Store {
+    values: [],
+    owners: [],
+    places: [],
+    removals: Removals { count: 0 },
+  }
 
-  /// Gives `e` the value `v`, replacing what it had.
+  /// Gives `e` the value `v`, replacing what it had. A value its slot's earlier entity left
+  /// behind — despawned and never removed — is removed first.
+  ///
+  /// # Panics
+  ///
+  /// When `e` is stale and the store holds a value of its slot's later entity.
   pub let insert<c> = det (self: mut, e: Entity, v: c) -> void => {
     let found = self.place_of(e)
     if found >= 0 {
@@ -122,6 +183,12 @@ impl Store<c> {
       return
     }
     while self.places.len() <= e.index { self.places.push(-1) }
+    let held = self.places[e.index]
+    if held >= 0 {
+      let left = self.owners[held]
+      if left.generation > e.generation { panic("std.ecs: Store.insert given a stale entity") }
+      self.remove(left)
+    }
     self.places[e.index] = self.values.len()
     self.values.push(v)
     self.owners.push(e)
@@ -142,7 +209,25 @@ impl Store<c> {
     self.places[e.index] = -1
     self.values.truncate(last)
     self.owners.truncate(last)
+    self.removals.count += 1
     true
+  }
+
+  /// Removes the value of every entity `entities` no longer has in play, answering how many.
+  /// What a world calls on each store after despawning, in place of removing each entity.
+  pub let prune<c> = det noalloc (self: mut, entities: Entities) -> i64 => {
+    var pruned = 0
+    var k = self.values.len() - 1
+    while k >= 0 {
+      // walking down, the value moved into a hole is one already kept
+      let e = self.owners[k]
+      if !entities.is_alive(e) {
+        self.remove(e)
+        pruned += 1
+      }
+      k -= 1
+    }
+    pruned
   }
 
   /// Where `e`'s value is in `values`, or -1 when it has none — a stale entity has none.
@@ -186,15 +271,22 @@ impl Store<c> {
   /// The smaller store is walked and the other asked, so its order is the smaller's. Each
   /// question guesses the place walked ([place_of]): stores filled in the same order answer
   /// without a lookup.
+  ///
+  /// # Panics
+  ///
+  /// When either store is removed from while the join walks it.
   pub let join<c, d> = pure gen (self, other: Store<d>) -> Seq<(Entity, i64, i64)> => {
+    let removals = self.removals.count + other.removals.count
     if self.values.len() <= other.values.len() {
       for k in 0..<self.values.len() {
+        if self.removals.count + other.removals.count != removals { panic(REMOVED_WHILE_JOINED) }
         let e = self.owners[k]
         let there = other.place_of(e, k)
         if there >= 0 { yield (e, k, there) }
       }
     } else {
       for k in 0..<other.values.len() {
+        if self.removals.count + other.removals.count != removals { panic(REMOVED_WHILE_JOINED) }
         let e = other.owners[k]
         let here = self.place_of(e, k)
         if here >= 0 { yield (e, here, k) }
@@ -205,13 +297,19 @@ impl Store<c> {
   /// Every entity with a value in all three stores, and where each is:
   /// `(e, in_self, in_second, in_third)`. The smallest store is walked, the others asked
   /// guessing the place walked, as [join] does.
+  ///
+  /// # Panics
+  ///
+  /// When any of the three is removed from while the join walks them.
   pub let join3<c, d, f> = pure gen (
     self,
     second: Store<d>,
     third: Store<f>,
   ) -> Seq<(Entity, i64, i64, i64)> => {
+    let removals = self.removals.count + second.removals.count + third.removals.count
     if self.values.len() <= second.values.len() && self.values.len() <= third.values.len() {
       for k in 0..<self.values.len() {
+        if self.removals.count + second.removals.count + third.removals.count != removals { panic(REMOVED_WHILE_JOINED) }
         let e = self.owners[k]
         let b = second.place_of(e, k)
         let c3 = third.place_of(e, k)
@@ -219,6 +317,7 @@ impl Store<c> {
       }
     } else if second.values.len() <= third.values.len() {
       for k in 0..<second.values.len() {
+        if self.removals.count + second.removals.count + third.removals.count != removals { panic(REMOVED_WHILE_JOINED) }
         let e = second.owners[k]
         let a = self.place_of(e, k)
         let c3 = third.place_of(e, k)
@@ -226,6 +325,7 @@ impl Store<c> {
       }
     } else {
       for k in 0..<third.values.len() {
+        if self.removals.count + second.removals.count + third.removals.count != removals { panic(REMOVED_WHILE_JOINED) }
         let e = third.owners[k]
         let a = self.place_of(e, k)
         let b = second.place_of(e, k)
