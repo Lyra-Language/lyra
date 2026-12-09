@@ -5,6 +5,7 @@
 //   lyrac run examples/boids/plain.lyra            # the flock, in a window
 //   lyrac run examples/boids/plain.lyra -- --check # draw a frame and say it drew
 //   lyrac run examples/boids/plain.lyra -- --bench # time the simulation, no GPU
+//   lyrac run examples/boids/plain.lyra -- --boids 5000 --bench  # any of these with 5,000 birds
 //
 // In the window, drag to turn the camera round the flock, scroll to bring it nearer or further,
 // or turn it with the arrow keys; R puts it back. Space pauses the flock, Escape quits.
@@ -14,6 +15,7 @@
 // flock ends in the same place and the two are measured on the same work.
 
 import std.math.{ Vec3 }
+import std.collections.{ parse_args }
 import grid.{ Grid }
 import bindings.gpu3d.{ create, destroy, keep_frames, read }
 import bindings.sdl3.{
@@ -44,7 +46,9 @@ import render.{
   HUNTER_SCALE
 }
 
-/// How many birds, the world's radius, and how far a bird sees.
+/// How many birds unless `--boids` says, the world's radius for that many, and how far a bird
+/// sees. A flock of another size flies in a world grown or shrunk to keep it as dense
+/// ([world_radius]), so a bird has as many neighbours whatever the flock's size.
 const BOIDS: i64 = 250
 const WORLD_RADIUS: f32 = 18.0
 const NEIGHBOR_RADIUS: f32 = 6.0
@@ -81,9 +85,10 @@ struct Hunter {
   catches: i64
 }
 
-/// The world: where each bird is and how it moves, each a plain array indexed by the bird,
-/// and the hunters, three arrays indexed by the hunter.
+/// The world: how far it reaches from its middle, where each bird is and how it moves, each a
+/// plain array indexed by the bird, and the hunters, three arrays indexed by the hunter.
 struct Flock {
+  radius: f32,
   positions: []Vec3,
   velocities: []Vec3,
   hunters: []Hunter,
@@ -92,13 +97,23 @@ struct Flock {
 }
 
 let main = () -> u8 => {
-  let args = arguments()
-  if args.any((a) => a == "--bench") { return bench() }
-  run(args.any((a) => a == "--check"))
+  let args = parse_args(["--boids"])
+  let n = args.value("--boids").flat_map((v) => v.parse_i64()).unwrap_or(BOIDS)
+  if n < 1 {
+    println("--boids takes how many birds, 1 or more")
+    return 1
+  }
+  if args.has("--bench") { return bench(n) }
+  run(n, args.has("--check"))
 }
 
-/// An empty flock.
-let new_flock = pure () -> Flock => Flock {
+/// The radius of a world holding `n` birds as densely as [WORLD_RADIUS] holds [BOIDS].
+let world_radius = pure (n: i64) -> f32 =>
+  WORLD_RADIUS * f32((f64(n) / f64(BOIDS)).cbrt())
+
+/// An empty flock, in a world `radius` across from its middle.
+let new_flock = pure (radius: f32) -> Flock => Flock {
+  radius: radius,
   positions: [],
   velocities: [],
   hunters: [],
@@ -111,13 +126,13 @@ let new_flock = pure () -> Flock => Flock {
 let spawn_flock = (f: mut Flock, n: i64, seed: u64) -> void => {
   var rng = Rng.seeded(seed)
   for _ in 0..<n {
-    let p = random_place(rng, WORLD_RADIUS * 0.5)
+    let p = random_place(rng, f.radius * 0.5)
     let heading = random_place(rng, 1.0)
     f.positions.push(p)
     f.velocities.push(heading.normalized().scaled(MAX_SPEED * 0.5))
   }
   for _ in 0..<HUNTERS {
-    let p = random_place(rng, WORLD_RADIUS)
+    let p = random_place(rng, f.radius)
     let heading = random_place(rng, 1.0)
     f.hunter_positions.push(p)
     f.hunter_velocities.push(heading.normalized().scaled(HUNTER_MIN_SPEED))
@@ -135,7 +150,7 @@ let spawn_flock = (f: mut Flock, n: i64, seed: u64) -> void => {
 let flock = (f: mut Flock, dt: f32) -> void => {
   let n = f.positions.len()
   let neighbor2 = NEIGHBOR_RADIUS * NEIGHBOR_RADIUS
-  let cells = Grid.of(f.positions, NEIGHBOR_RADIUS, WORLD_RADIUS * 2.0)
+  let cells = Grid.of(f.positions, NEIGHBOR_RADIUS, f.radius * 2.0)
   for i in 0..<n {
     let pos = f.positions[i]
     let vel = f.velocities[i]
@@ -175,7 +190,7 @@ let flock = (f: mut Flock, dt: f32) -> void => {
     if close > 0 { steer = steer + sep.scaled(SEP_WEIGHT) }
     steer = steer + flee.scaled(FLEE_WEIGHT)
     let r = pos.length()
-    if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
+    if r > f.radius { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - f.radius) * 0.1 / r) }
     var v = vel + steer.scaled(dt)
     let speed = v.length()
     if speed > MAX_SPEED { v = v.scaled(MAX_SPEED / speed) }
@@ -217,10 +232,10 @@ let hunt = (f: mut Flock, dt: f32) -> void => {
           hunter.catches += 1
           hunter.rest = REST_STEPS
         }
-      } else { steer = pos.scaled(-2.0 / WORLD_RADIUS) }
+      } else { steer = pos.scaled(-2.0 / f.radius) }
     }
     let r = pos.length()
-    if r > WORLD_RADIUS { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - WORLD_RADIUS) * 0.1 / r) }
+    if r > f.radius { steer = steer + pos.scaled(-BOUND_WEIGHT * (r - f.radius) * 0.1 / r) }
     var v = vel + steer.scaled(dt)
     let speed = v.length()
     if speed > top { v = v.scaled(top / speed) }
@@ -254,9 +269,9 @@ let build_instances = pure (f: Flock) -> []f32 => {
 /// The simulation without a window: seed a flock, step it, and say how long the steps took,
 /// how many birds the hunters caught and where the flock ended up. The same seed gives the
 /// same end, so the two examples agree on the work they are measured on.
-let bench = () -> u8 => {
-  var f = new_flock()
-  spawn_flock(f, BOIDS, 7)
+let bench = (n: i64) -> u8 => {
+  var f = new_flock(world_radius(n))
+  spawn_flock(f, n, 7)
   let start = ticks_ns()
   var steps = 0
   while steps < 600 {
@@ -266,7 +281,7 @@ let bench = () -> u8 => {
   }
   let elapsed = ticks_ns() - start
   println(
-    "boids ${BOIDS} hunters ${HUNTERS} steps ${steps} time ${elapsed}ns catches ${catches(f)} centroid ${centroid(f)}"
+    "boids ${n} hunters ${HUNTERS} steps ${steps} time ${elapsed}ns catches ${catches(f)} centroid ${centroid(f)}"
   )
   0
 }
@@ -296,7 +311,7 @@ let centroid = pure (f: Flock) -> string => {
 /// The windowed half: open a window and a renderer, seed the flock, and fly it until asked
 /// to stop. `--check` steps the flock, draws one frame, reads it back and says whether it drew
 /// anything, then stops; without a GPU it says it was skipped and stops.
-let run = (check: bool) -> u8 => {
+let run = (n: i64, check: bool) -> u8 => {
   if !init(INIT_VIDEO) {
     println("skipped: no video")
     return 0
@@ -333,10 +348,10 @@ let run = (check: bool) -> u8 => {
       return 1
     },
   }
-  var f = new_flock()
-  spawn_flock(f, BOIDS, 7)
+  var f = new_flock(world_radius(n))
+  spawn_flock(f, n, 7)
   if check { keep_frames(g, true) }
-  var view = Orbit.start()
+  var view = Orbit.start(f.radius)
   var paused = false
   var running = true
   var drawn = 0
@@ -424,10 +439,4 @@ let random_place = (rng: mut Rng, radius: f32) -> Vec3 => Vec3 {
 let rand_range = (rng: mut Rng, lo: f32, hi: f32) -> f32 => {
   let u = f32(rng.next_u64() >> 40) / 16777216.0
   lo + (hi - lo) * u
-}
-
-/// The program's own arguments, without its name.
-let arguments = () -> []string => {
-  let all = program_args()
-  if all.len() <= 1 { [] } else { all.slice(1, all.len()) }
 }

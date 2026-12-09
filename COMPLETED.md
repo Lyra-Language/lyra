@@ -52,6 +52,27 @@ it buys the arrays nothing (50 ms for 600 steps at -O2, before and after): the f
 enough that the cubes round a bird hold much of it. The stores' time halved (124 to 66 ms),
 mostly because a grid of birds alone asks no more whether each entity is a bird.
 
+**Timed from 1k to 10k birds** (`--boids N`, in a world grown to keep the flock as dense, its
+radius by the cube root; three hunters at every size). Milliseconds a step, 600 steps at -O2 on
+this Mac, against a copy of the arrays with the grid taken out:
+
+| birds | stores | arrays | arrays, every pair | stores / arrays |
+|---|---|---|---|---|
+| 250 | 0.10 | 0.07 | 0.11 | 1.30 |
+| 1,000 | 0.54 | 0.45 | 0.96 | 1.20 |
+| 2,000 | 1.25 | 1.01 | 3.45 | 1.23 |
+| 5,000 | 3.93 | 3.07 | 19.7 | 1.28 |
+| 10,000 | 9.22 | 7.17 | 78.3 | 1.29 |
+
+**The stores cost a quarter more than the arrays at every size**: the join's lookup of each
+bird's velocity, and the grid's indirection from a bird to its place in the store. Both
+twins agree on catches and centroid at every size. With the grid, 10,000 birds step within a
+60 Hz frame in either; every pair is ten times that. A step still grows faster than the flock (a
+bird costs 0.3 µs at 250 and 0.7 µs at 10,000): flocks gather, so a bird's cubes hold more birds
+than the average density gives, and a larger flock reads memory further apart.
+`render.lyra` builds its own camera now: `bindings.gpu3d`'s `camera` fixes the far plane at 200,
+inside a 10,000-bird world seen whole.
+
 ### 12/08/26 — A landed craft takes off from where its planet has it now
 
 With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where

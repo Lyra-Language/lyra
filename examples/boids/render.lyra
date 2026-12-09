@@ -10,7 +10,6 @@ import bindings.gpu3d.{
   Gpu3d,
   mesh,
   frame,
-  camera,
   INSTANCE_FLOATS,
   UNITS,
   DOUBLE_SIDED
@@ -31,7 +30,7 @@ import bindings.sdl3.{
   KEY_DOWN,
   KEY_R
 }
-import std.math.{ Vec3, Mat4 }
+import std.math.{ Vec3, Mat4, look_at, perspective }
 
 /// The view up and down, radians, and the background the flock is cleared to. The background
 /// is black, so a frame's lit pixels are the birds and nothing else.
@@ -39,13 +38,15 @@ const FOVY: f32 = 0.785
 const CLEAR: []f32 = [0.0, 0.0, 0.0, 1.0]
 
 /// The camera, circling the flock's middle: `yaw` radians round it, `pitch` radians above it,
-/// `distance` away. It drifts round on its own until the user turns it: a drag with any button
-/// turns it, the wheel brings it nearer or further, the arrow keys turn it a step, and R puts
-/// it back where it started, drifting again.
+/// `distance` away — first `home`, as far as the world is wide. It drifts round on its own until
+/// the user turns it: a drag with any button turns it, the wheel brings it nearer or further
+/// (to three times `home`), the arrow keys turn it a step, and R puts it back where it started,
+/// drifting again.
 pub struct Orbit {
   yaw: f32,
   pitch: f32,
   distance: f32,
+  home: f32,
   drifting: bool,
   dragging: bool,
   last_x: f32,
@@ -53,20 +54,21 @@ pub struct Orbit {
 }
 
 /// How far a pixel of a drag and a press of an arrow key turn the camera, radians; how near
-/// and far the wheel takes it; and how far it may look down or up, short of straight, where
-/// "up" is lost.
+/// the wheel takes it; and how far it may look down or up, short of straight, where "up" is
+/// lost.
 const DRAG_TURN: f32 = 0.008
 const KEY_TURN: f32 = 0.06
 const NEAREST: f32 = 8.0
-const FURTHEST: f32 = 150.0
 const STEEPEST: f32 = 1.45
 
 impl Orbit {
-  /// Out to the side and a little above, drifting.
-  pub let start = pure () -> Orbit => Orbit {
+  /// Out to the side and a little above a world `radius` across from its middle, far enough
+  /// to see all of it, drifting.
+  pub let start = pure (radius: f32) -> Orbit => Orbit {
     yaw: 0.6,
     pitch: 0.27,
-    distance: 52.0,
+    distance: radius * 2.9,
+    home: radius * 2.9,
     drifting: true,
     dragging: false,
     last_x: 0.0,
@@ -90,7 +92,7 @@ impl Orbit {
       self.last_y = y
     },
     MouseWheel(_, dy, _) => {
-      self.distance = (self.distance * (1.0 - 0.1 * dy)).clamp(NEAREST, FURTHEST)
+      self.distance = (self.distance * (1.0 - 0.1 * dy)).clamp(NEAREST, self.home * 3.0)
     },
     KeyDown(k) => {
       if k == KEY_LEFT {
@@ -102,7 +104,7 @@ impl Orbit {
       } else if k == KEY_DOWN {
         self.turn(0.0, -KEY_TURN)
       } else if k == KEY_R {
-        self = Orbit.start()
+        self = Orbit.start(self.home / 2.9)
       }
     },
     _ => {},
@@ -333,7 +335,7 @@ pub let draw_frame = (
   eye: Vec3
 ) -> bool => {
   let (w, h) = pixel_size(window)
-  let seen = camera(eye, Vec3.zero(), FOVY, w, h)
+  let seen = view_from(eye, w, h)
   let n = instances.len() / INSTANCE_FLOATS
   var poses: []i64 = []
   var counts: []i64 = [0; FLAP_POSES]
@@ -364,6 +366,22 @@ pub let draw_frame = (
     }
   }
   frame(g, CLEAR, seen, [], floats, ints, [], sorted)
+}
+
+/// The camera's floats ([CAMERA_FLOATS]) at `eye`, looking at the world's middle, for a frame
+/// `w` × `h`: its far plane past the far side of a world as wide as `eye` is far away, which
+/// `bindings.gpu3d`'s `camera`, at a fixed 200, cuts off for a large flock.
+let view_from = pure (eye: Vec3, w: i64, h: i64) -> []f32 => {
+  let aspect = if h > 0 { f32(w) / f32(h) } else { 1.0 }
+  let view = look_at(eye, Vec3.zero(), Vec3.up())
+  let projection = perspective(FOVY, aspect, 0.1, eye.length() * 2.5 + 10.0)
+  var out: []f32 = []
+  for v in view.m { out.push(v) }
+  for v in projection.m { out.push(v) }
+  out.push(eye.x)
+  out.push(eye.y)
+  out.push(eye.z)
+  out
 }
 
 /// One draw's floats: the identity for its model and normals, and a white lit material.

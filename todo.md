@@ -612,8 +612,8 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   example exercises it (`examples/boids`): flapping birds hunted by predators, a draw per
   wingbeat pose through `bindings.gpu3d`'s instancing, and a plain-array twin (`plain.lyra`) to
   measure the stores' cost (`boids_test.go`).
-- **[OPEN] Boids at scale** — neighbours come from a uniform grid (`grid.lyra`); next, a flock
-  size and world to match given to `--bench`, and both twins timed from 1k to 10k.
+- **[DONE 12/08] Boids at scale** — neighbours from a uniform grid; `--boids N` in a world as
+  dense. At 10,000 the stores take 9.2 ms a step, the arrays 7.2 (every pair: 78); COMPLETED.md.
 - **[DONE 12/08] `bindings.gpu3d` draws instances** — a draw's last two ints name its range of
   the frame's instances (a matrix and a tint each), drawn in one call; `gpu3d_instances_test.go`.
   Checked on Metal only: this Mac has no Vulkan driver, so it is unchecked on Vulkan.
