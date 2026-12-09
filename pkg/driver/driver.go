@@ -458,7 +458,7 @@ func AnalyzeUnitsCached(units []modules.Unit, cache *CollectCache) *Result {
 	res.Diagnostics = append(res.Diagnostics, checker.CheckUnusedImports(program, checker.ImportUse{
 		Modules: tc.UFCSModules(),
 		Names: mergeNameUses(mergeNameUses(mergeNameUses(mergeNameUses(mergeNameUses(tc.DispatchedTraits(), aliasedConstructorUses),
-			aliasedTraitUses), tc.AliasedTypeUses()), qualifiedUses), tc.ConstructorTypeUses()),
+			aliasedTraitUses), tc.AliasedTypeUses()), qualifiedUses), mergeNameUses(tc.ConstructorTypeUses(), tc.UFCSReceiverTypes())),
 		Callees: tc.UFCSCallees(),
 		Exports: func(file, name string) []string {
 			return typechecker.UFCSReachableExporters(symTable, file, name)

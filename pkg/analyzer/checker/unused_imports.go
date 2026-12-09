@@ -60,6 +60,22 @@ func CheckUnusedImports(program *ast.Program, used ImportUse) []diag.Diagnostic 
 			continue
 		}
 		dispatched := used.Names[loc.File]
+		// **The list as the module's only reach.** A method call needs its module imported
+		// in some form (09/22), so where this file calls into the module method-style and
+		// none of the listed names is used otherwise, the list is what keeps those calls
+		// compiling: "never used" would advise deleting the line and breaking them. The
+		// receiver's type is spared outright (in `dispatched`, 12/09); this is the rest — a
+		// method on a generic receiver, or one on a type the list does not name.
+		onlyReach := usedAsModule
+		for _, m := range stmt.Members {
+			effective := m.Name
+			if m.Alias != "" {
+				effective = m.Alias
+			}
+			if dispatched[m.Name] || refs[effective] {
+				onlyReach = false
+			}
+		}
 
 		switch {
 		case len(stmt.Members) > 0:
@@ -80,11 +96,19 @@ func CheckUnusedImports(program *ast.Program, used ImportUse) []diag.Diagnostic 
 					continue
 				}
 				if !refs[effective] {
+					message := fmt.Sprintf("imported name %q is never used", effective)
+					if onlyReach {
+						message = fmt.Sprintf(
+							"imported name %q is never used, but this import is what lets "+
+								"the file call %s's functions method-style — write `import %s` "+
+								"rather than deleting it",
+							effective, modulePath(stmt), modulePath(stmt))
+					}
 					warnings = append(warnings, diag.Diagnostic{
 						Location: m.Location,
 						Severity: diag.SeverityWarning,
 						Code:     diag.CodeUnusedImport,
-						Message:  fmt.Sprintf("imported name %q is never used", effective),
+						Message:  message,
 						Tags:     []diag.Tag{diag.TagUnnecessary},
 					})
 					continue

@@ -429,9 +429,10 @@ that lyra-W004 could see, hence `noteTypeNameUse`.
   remaining tie is reported with a typeable qualifier. Resolving through one key silently hides
   candidates in other modules.
 - The `self` test is on the declared parameter, never on `LambdaClauses` (consumed by the desugar).
-- **Import required** (own module and prelude exempt). `UFCSModules()` and `DispatchedTraits()`
-  (from `MethodTable.DispatchedImpls()`, keyed by trait name) feed the unused-import check so it
-  doesn't advise deleting a needed import.
+- **Import required** (own module and prelude exempt). `UFCSModules()`, `UFCSReceiverTypes()`
+  (the receiver's type names, so a type listed for its methods counts as used) and
+  `DispatchedTraits()` (from `MethodTable.DispatchedImpls()`, keyed by trait name) feed the
+  unused-import check so it doesn't advise deleting a needed import.
 - **`own` receiver refused** with its own error (not "has no method").
 - `UFCSCallable` is exported for LSP completion.
 

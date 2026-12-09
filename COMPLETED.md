@@ -9,6 +9,31 @@ Newest first.
 
 ## Dated log
 
+### 12/09/26 — A type imported for its methods is used
+
+`import path.{ Reach }` in `squad/src/squad.lyra` was warned `lyra-W004` "never used". Deleting it
+broke every `r.reaches(…)`, `r.cost(…)` and `r.way_to(…)`: `r` came from `battle`, and a method call
+needs its module imported in some form (LANGUAGE.md § Calling on a receiver). The list's one name
+was what brought `path` into reach. The check already knew the module was used method-style
+(`UFCSModules`), but it used that only to spare a plain `import path` and to tell a name called
+method-style from one written bare. It never used it to spare a name that appears nowhere.
+
+**The receiver's type is now a use.** `noteUFCSModule` records the type names of the receiver each
+cross-module method call was declared on (`UFCSReceiverTypes`, bare and as written). They join the
+names the check spares member by member, as a dispatched trait's are. This is keyed by name rather
+than by module for the same reason as the trait half: sparing the module would silence an unused
+`helper` listed beside `Reach`, and that warning is still right because `Reach` keeps `path` in
+reach.
+
+**A list that is the module's only reach no longer advises deletion.** A method on a generic receiver
+(`self: t`), or on a type the list doesn't name, leaves every member unreferenced while deleting the
+line still breaks the call. There the warning stays, since the names do nothing, but it says to
+write `import path` instead.
+
+Tests: `pkg/driver/unused_type_import_test.go`. It covers the squad case, an unused name beside a
+used type, a type and a trait listed but never called on (both still warn), and the reworded
+only-reach case. Without the receiver half, the first two fail.
+
 ### 12/08/26 — std.ecs catches the mistakes a world makes
 
 A review of `std.ecs` found three ways to misuse it that went unnoticed. All three are now

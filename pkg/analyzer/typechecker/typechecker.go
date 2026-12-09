@@ -125,6 +125,7 @@ type TypeChecker struct {
 	circularNewtypes map[string]bool
 	ufcsModules      map[string]map[string]bool               // file -> modules it reached through a UFCS call; see UFCSModules
 	ufcsCallees      map[string]map[ast.Location]bool         // file -> spans of UFCS callees; see UFCSCallees
+	ufcsRecvTypes    map[string]map[string]bool               // file -> type names its UFCS calls' receivers declare; see UFCSReceiverTypes
 	defaultedCtors   map[ast.Expression]bool                  // data constructions whose instantiation came from defaulting an untyped payload; see markDefaultedConstruction
 	badTurbofish     map[ast.Expression]bool                  // constructions whose turbofish had the wrong count — already reported, so lyra-E073 stays quiet
 	partialSolves    map[ast.Expression]map[string]types.Type // what an incomplete construction (or join) did solve — `Ok(5)`'s t — for a branch join to merge; join_partial.go
@@ -208,6 +209,14 @@ func (tc *TypeChecker) UFCSModules() map[string]map[string]bool {
 // thing that tells them apart, so it is what gets recorded.
 func (tc *TypeChecker) UFCSCallees() map[string]map[ast.Location]bool {
 	return tc.ufcsCallees
+}
+
+// UFCSReceiverTypes reports, per file, the names of the types its cross-module method
+// calls were declared on — `Reach` for `r.reaches(m, h)` finding `path`'s
+// `reaches(self: Reach, …)`. A type listed in an import and only ever *called on* is used:
+// its methods are what the file wants from it, and the listing is what reaches them.
+func (tc *TypeChecker) UFCSReceiverTypes() map[string]map[string]bool {
+	return tc.ufcsRecvTypes
 }
 
 // DispatchedTraits reports, per file, the **declared names** of the traits that file

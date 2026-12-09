@@ -632,9 +632,6 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   value is released (`llvm_pop_truncate_test.go`, `llvm_ecs_test.go`, leak-checked on Linux).
 - **[OPEN] A binary heap in `std.collections`** — Squad's A* and Dijkstra scan their open list for
   the least each step (`squad/src/path.lyra`), fine at 432 hexes, not at a large map.
-- **[OPEN] lyra-W004 calls a method-style import unused** — `import path.{ Reach }` is warned
-  unused in `squad/src/squad.lyra`, yet removing it refuses `r.reaches(…)` ("import it to call it
-  method-style"). The unused-import check must count a type imported for its methods.
 - **[IDEA 12/04] HTTP requests** — `std` has no networking. A `std.http` (a curl binding, or
   sockets with TLS) for a game asking an LLM what an NPC says: Vega § RPG world builder, step 6.
 - **[DONE 12/04] glTF and OBJ in `std.gltf`/`std.obj`, drawn by `bindings.gpu3d`** — the

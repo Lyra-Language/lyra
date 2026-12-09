@@ -76,7 +76,7 @@ func (tc *TypeChecker) ufcsCandidate(objType types.Type, methodName string, memb
 			methodName, methodName, exprText(member.Object), rest)
 		return nil, ufcsRefused
 	}
-	tc.noteUFCSModule(fn, loc, member.Property.GetLocation())
+	tc.noteUFCSModule(fn, recv, loc, member.Property.GetLocation())
 	tc.noteResolvedCallee(call, fn)
 	return fn, ufcsMatch
 }
@@ -325,7 +325,7 @@ func (tc *TypeChecker) modulesOf(matches []*ast.LambdaExpr) string {
 // so the unused-import check does not advise deleting the import that permitted it.
 // Only a cross-module call is recorded: a file's own module and the prelude are reachable
 // with no import, so neither can be the reason one exists.
-func (tc *TypeChecker) noteUFCSModule(fn *ast.LambdaExpr, loc, calleeLoc ast.Location) {
+func (tc *TypeChecker) noteUFCSModule(fn *ast.LambdaExpr, recv *ast.Parameter, loc, calleeLoc ast.Location) {
 	callee := tc.symTable.ModuleOfFile[fn.GetLocation().File]
 	if callee == "" || callee == tc.symTable.ModuleOfFile[loc.File] || callee == tc.symTable.PreludeModule {
 		return
@@ -337,6 +337,30 @@ func (tc *TypeChecker) noteUFCSModule(fn *ast.LambdaExpr, loc, calleeLoc ast.Loc
 		tc.ufcsModules[loc.File] = map[string]bool{}
 	}
 	tc.ufcsModules[loc.File][callee] = true
+	// **And the receiver's type, by name**: the type whose methods this file calls is what
+	// an import listing it is there for. `import path.{ Reach }` beside nothing but
+	// `r.reaches(m, h)` lists the one name that brings `path` into reach, and its methods
+	// are its whole use — so it is used, and the warning said "never used" until 12/09,
+	// advising a deletion that turns every one of those calls into lyra-E001. Keyed by name
+	// (bare and as written) like a dispatched trait, so only that member is spared.
+	if recv != nil && recv.Type != nil {
+		if tc.ufcsRecvTypes == nil {
+			tc.ufcsRecvTypes = map[string]map[string]bool{}
+		}
+		names := tc.ufcsRecvTypes[loc.File]
+		if names == nil {
+			names = map[string]bool{}
+			tc.ufcsRecvTypes[loc.File] = names
+		}
+		written := map[string]bool{}
+		types.CollectTypeNames(recv.Type, written)
+		for n := range written {
+			names[n] = true
+			if i := strings.LastIndex(n, "."); i >= 0 {
+				names[n[i+1:]] = true
+			}
+		}
+	}
 	// **And where the call was written**, which is a different question the same fact
 	// answers. The module note above keeps the import alive; this says the *name* in the
 	// import list did no work, because a method call finds it without one. The two have to

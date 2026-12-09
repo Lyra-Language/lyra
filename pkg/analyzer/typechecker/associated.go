@@ -158,7 +158,7 @@ func (tc *TypeChecker) callThroughTypeName(member *ast.MemberExpr, call *ast.Fun
 		}
 		tc.noteTypeNameUse(member)
 		call.Function = callee
-		tc.noteUFCSModule(fn, member.GetLocation(), member.Property.GetLocation())
+		tc.noteUFCSModule(fn, nil, member.GetLocation(), member.Property.GetLocation())
 		tc.noteResolvedCallee(call, fn)
 		tc.requireUnsafeCall(key, fn, call)
 		return tc.inferLambdaCall(key, fn, call), true

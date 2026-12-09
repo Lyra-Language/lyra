@@ -264,7 +264,8 @@ func (tc *TypeChecker) receiverFallback(name string, recvType types.Type, call *
 	case 1:
 		// The callee's own span: this path runs *after* the desugaring, so
 		// `call.Function` is the synthesized identifier the walk will meet.
-		tc.noteUFCSModule(matches[0], loc, call.Function.GetLocation())
+		recv, _ := ast.ReceiverParam(matches[0])
+		tc.noteUFCSModule(matches[0], recv, loc, call.Function.GetLocation())
 		return matches[0], true
 	}
 	if local := tc.localCandidate(matches, loc); local != nil {
