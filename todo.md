@@ -616,7 +616,7 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   dense. At 10,000 the stores take 9.2 ms a step, the arrays 7.2 (every pair: 78); COMPLETED.md.
 - **[DONE 12/08] `bindings.gpu3d` draws instances** — a draw's last two ints name its range of
   the frame's instances (a matrix and a tint each), drawn in one call; `gpu3d_instances_test.go`.
-  Checked on Metal only: this Mac has no Vulkan driver, so it is unchecked on Vulkan.
+  Also on Vulkan (12/08, the Ubuntu VM's llvmpipe): the test, the viewer and 10,000 boids.
 - **[OPEN] `EXT_mesh_gpu_instancing` as one instanced draw** — `draw_model` still sends a draw per
   instance (`node.placed`); a mirrored instance would need a draw of its own (winding is per draw).
 - **[OPEN] ECS pain points, for language features later** — despawning must remove from every
