@@ -621,6 +621,8 @@ neither way of writing an **optional child** works. `shared` on a plain field is
   instance (`node.placed`); a mirrored instance would need a draw of its own (winding is per draw).
 - **[OPEN] ECS pain points, for language features later** — despawning must remove from every
   store by hand (code over a struct's fields); a join per arity (`join`, `join3`).
+- **[OPEN] ECS joins without any check** — a join still compares each owner, a quarter of the
+  boids' cost over arrays; a group keeping stores in step (EnTT's) would join by index alone.
 - **[DONE 12/08] `[]T` has `pop` and `truncate`** — the buffer kept, as `clear` keeps it; pop's
   element moved out branchlessly. `std.ecs`'s stores and free list use them, so a removed
   value is released (`llvm_pop_truncate_test.go`, `llvm_ecs_test.go`, leak-checked on Linux).

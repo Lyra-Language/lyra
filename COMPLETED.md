@@ -73,6 +73,19 @@ than the average density gives, and a larger flock reads memory further apart.
 `render.lyra` builds its own camera now: `bindings.gpu3d`'s `camera` fixes the far plane at 200,
 inside a 10,000-bird world seen whole.
 
+**A join guesses where the other store holds the entity** (`place_of(e, guess)`): the place
+it walks, believed only where the owner there is the entity, generation and all. Stores
+filled in the same order line up, and their join reads no `places`. **It does nothing for the
+boids** (9.2 ms a step at 10,000 before, 9.0 after: noise): a bird's slot is its place, so
+`places` was read in order and always in cache, and the owner's comparison, which a guess
+still makes, was the cost — taking it away too (unsafe, an experiment) saved 0.8 ms, and the
+grid's indirection from a bird to its place in the store another 0.6. **Where slots are
+scattered it halves a join**: two stores of a million entities filled in a shuffled order,
+lined up with each other but not their slots, joined in 2.35 ms before and 1.29 after, against
+0.84 for the same arithmetic over arrays; stores not lined up took 9.6 either way, a wrong
+guess costing nothing seen. The model check now drives three stores and checks every join
+after every step, lined up and parted; a guess believed without its owner fails it at step 47.
+
 ### 12/08/26 — A landed craft takes off from where its planet has it now
 
 With Vega's moon orbiting, a rocket left on it while the hero walked about took off from where

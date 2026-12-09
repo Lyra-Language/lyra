@@ -146,7 +146,14 @@ impl Store<c> {
   }
 
   /// Where `e`'s value is in `values`, or -1 when it has none — a stale entity has none.
-  pub let place_of<c> = pure noalloc (self, e: Entity) -> i64 => {
+  ///
+  /// `guess` is a place to look first: stores filled in the same order hold an entity's
+  /// values at the same place, so a system holding `e`'s place in one store passes it, and
+  /// where the other store lines up the answer is one comparison rather than a lookup. A
+  /// wrong guess costs that comparison and is never believed: the owner there is compared
+  /// with its generation, so a stale entity is not found there either.
+  pub let place_of<c> = pure noalloc (self, e: Entity, guess: i64 = -1) -> i64 => {
+    if guess >= 0 && guess < self.owners.len() && self.owners[guess] == e { return guess }
     if e.index < 0 || e.index >= self.places.len() { return -1 }
     let place = self.places[e.index]
     if place < 0 || self.owners[place] != e { return -1 }
@@ -176,25 +183,28 @@ impl Store<c> {
   }
 
   /// Every entity with a value in both stores, and where each is: `(e, in_self, in_other)`.
-  /// The smaller store is walked and the other asked, so its order is the smaller's.
+  /// The smaller store is walked and the other asked, so its order is the smaller's. Each
+  /// question guesses the place walked ([place_of]): stores filled in the same order answer
+  /// without a lookup.
   pub let join<c, d> = pure gen (self, other: Store<d>) -> Seq<(Entity, i64, i64)> => {
     if self.values.len() <= other.values.len() {
       for k in 0..<self.values.len() {
         let e = self.owners[k]
-        let there = other.place_of(e)
+        let there = other.place_of(e, k)
         if there >= 0 { yield (e, k, there) }
       }
     } else {
       for k in 0..<other.values.len() {
         let e = other.owners[k]
-        let here = self.place_of(e)
+        let here = self.place_of(e, k)
         if here >= 0 { yield (e, here, k) }
       }
     }
   }
 
   /// Every entity with a value in all three stores, and where each is:
-  /// `(e, in_self, in_second, in_third)`. The smallest store is walked.
+  /// `(e, in_self, in_second, in_third)`. The smallest store is walked, the others asked
+  /// guessing the place walked, as [join] does.
   pub let join3<c, d, f> = pure gen (
     self,
     second: Store<d>,
@@ -203,22 +213,22 @@ impl Store<c> {
     if self.values.len() <= second.values.len() && self.values.len() <= third.values.len() {
       for k in 0..<self.values.len() {
         let e = self.owners[k]
-        let b = second.place_of(e)
-        let c3 = third.place_of(e)
+        let b = second.place_of(e, k)
+        let c3 = third.place_of(e, k)
         if b >= 0 && c3 >= 0 { yield (e, k, b, c3) }
       }
     } else if second.values.len() <= third.values.len() {
       for k in 0..<second.values.len() {
         let e = second.owners[k]
-        let a = self.place_of(e)
-        let c3 = third.place_of(e)
+        let a = self.place_of(e, k)
+        let c3 = third.place_of(e, k)
         if a >= 0 && c3 >= 0 { yield (e, a, k, c3) }
       }
     } else {
       for k in 0..<third.values.len() {
         let e = third.owners[k]
-        let a = self.place_of(e)
-        let b = second.place_of(e)
+        let a = self.place_of(e, k)
+        let b = second.place_of(e, k)
         if a >= 0 && b >= 0 { yield (e, a, b, k) }
       }
     }

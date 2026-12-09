@@ -185,7 +185,7 @@ let flock = (w: mut World, dt: f32) -> void => {
       let d = other - pos
       let dist2 = d.dot(d)
       if dist2 < neighbor2 && dist2 > 0.0 {
-        let vk = w.velocities.place_of(owner)
+        let vk = w.velocities.place_of(owner, k)
         if vk >= 0 {
           seen += 1
           ali = ali + w.velocities.values[vk]
