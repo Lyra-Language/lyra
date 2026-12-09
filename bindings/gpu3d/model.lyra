@@ -245,16 +245,65 @@ pub let draw_model = (
   lighting: Lighting
 ) -> bool => {
   let eye = Vec3 { x: camera[32], y: camera[33], z: camera[34] }
-  let worlds = model.world_matrices(pose)
   // The file's lights and emission exposed to fit the screen, where they are photometric.
   let exposed = model.light_scale()
   let lights = match lighting {
     ViewerLights => [],
     FileLights =>
-      light_floats(model.placed_lights(pose, worlds), transform, false, exposed),
+      light_floats(
+        model.placed_lights(pose, model.world_matrices(pose)),
+        transform,
+        false,
+        exposed
+      ),
     EnvironmentLight =>
-      light_floats(model.placed_lights(pose, worlds), transform, true, exposed),
+      light_floats(
+        model.placed_lights(pose, model.world_matrices(pose)),
+        transform,
+        true,
+        exposed
+      ),
   }
+  let d = model_draws(g, model, up, pose, transform, eye, 0)
+  var draws = d.opaque
+  var ints = d.opaque_ints
+  for v in d.late { draws.push(v) }
+  for v in d.late_ints { ints.push(v) }
+  frame(g, clear, camera, lights, draws, ints, d.joints, [])
+}
+
+/// A model's draws for a frame the caller puts together with draws of its own — several models,
+/// or one model in several poses — split as [frame] must order them.
+pub struct ModelDraws {
+  /// The opaque primitives' draws, [DRAW_FLOATS] each: drawn before anything see-through.
+  opaque: []f32,
+  /// Their [DRAW_INTS] each.
+  opaque_ints: []i64,
+  /// The transmissive primitives' draws, then the blended ones' furthest first: drawn after
+  /// every opaque one, the frame's own included.
+  late: []f32,
+  /// Their [DRAW_INTS] each.
+  late_ints: []i64,
+  /// The skinned draws' joint matrices, 16 floats each, to append to the frame's joints — the
+  /// draws already count from the `first_joint` given.
+  joints: []f32,
+}
+
+/// `model` in `pose` under `transform`, seen from `eye`, as the draws [draw_model] makes of it,
+/// for the caller's own [frame]: its skinned draws' joints numbered from `first_joint`, the
+/// frame's joint count before these are appended. A morphed primitive's mesh is rewritten here,
+/// so a model drawn in two poses in one frame needs an [Uploaded] each where it morphs.
+pub let model_draws = (
+  g: Gpu3d,
+  model: Model,
+  up: Uploaded,
+  pose: Pose,
+  transform: Mat4,
+  eye: Vec3,
+  first_joint: i64
+) -> ModelDraws => {
+  let worlds = model.world_matrices(pose)
+  let exposed = model.light_scale()
   var opaque: []Draw = []
   var refracting: []Draw = []
   var through: []Draw = []
@@ -266,7 +315,7 @@ pub let draw_model = (
     let node = model.nodes[n]
     if node.mesh < 0 || node.mesh >= model.meshes.len() || node.mesh >= up.meshes.len() { continue }
     let skin = model.joint_matrices(node.skin, worlds)
-    let first = joints.len() / 16
+    let first = first_joint + joints.len() / 16
     for j in skin {
       for v in j.m { joints.push(v) }
     }
@@ -332,21 +381,26 @@ pub let draw_model = (
       }
     }
   }
-  var draws: []f32 = []
-  var ints: []i64 = []
+  var out = ModelDraws {
+    opaque: [],
+    opaque_ints: [],
+    late: [],
+    late_ints: [],
+    joints: joints
+  }
   for d in opaque {
-    for v in d.floats { draws.push(v) }
-    for v in d.ints { ints.push(v) }
+    for v in d.floats { out.opaque.push(v) }
+    for v in d.ints { out.opaque_ints.push(v) }
   }
   for d in refracting {
-    for v in d.floats { draws.push(v) }
-    for v in d.ints { ints.push(v) }
+    for v in d.floats { out.late.push(v) }
+    for v in d.ints { out.late_ints.push(v) }
   }
   for d in furthest_first(through) {
-    for v in d.floats { draws.push(v) }
-    for v in d.ints { ints.push(v) }
+    for v in d.floats { out.late.push(v) }
+    for v in d.ints { out.late_ints.push(v) }
   }
-  frame(g, clear, camera, lights, draws, ints, joints, [])
+  out
 }
 
 // The file's lights as mesh.frag's `Lights` reads them ([LIGHT_FLOATS]) — lighting alone, or

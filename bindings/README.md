@@ -761,6 +761,10 @@ normals by the inverse transpose worked out per vertex. A count of 0 is not inst
 past the frame's instances is not drawn. Winding is the draw's (`MIRRORED`), so an instance must
 not mirror on its own. `model.lyra` is the Lyra half: `upload` decodes a
 model's images (PNG by `std.png`, JPEG by `bindings.jpeg`, WebP by `bindings.webp`) and interleaves its primitives;
+**`model_draws` is a model's draws for a frame the caller assembles** — several models, one
+model in several poses (Squad's soldiers), or a model among draws of the caller's own: its opaque
+draws, its late ones (transmissive, then blended furthest first) and its joints, the skinned
+draws counting joints from the `first_joint` given; `draw_model` is it alone in a frame.
 `draw_model` sends the opaque draws, then the transmissive ones (`TRANSMIT`), then the blended
 ones (glTF's `BLEND`) furthest first with depth not written — of the nodes the pose shows
 (`drawn_nodes`, which leaves out those `KHR_node_visibility` hides and all below them) — in
